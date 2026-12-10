@@ -1,0 +1,39 @@
+# paseo-automations
+
+[English](README.md) | **中文**
+
+**为 [Paseo](https://paseo.sh) 提供本地定时脚本、AI Agent 任务与仓库事件触发。** 在一个 Things 风格的安静工作区中统一管理 cron / interval / 单次提醒，以及 GitHub、Gitea、GitLab 事件驱动的任务——零 token 脚本、前置门禁的 Agent 任务、完整的运行历史。
+
+## 安装
+
+需要 Paseo `>= 0.17.0`，且 daemon 已启用插件：
+
+```bash
+paseo plugin add git:versun/paseo-automations
+```
+
+Paseo 会自行编译 TypeScript 源码；克隆后只需 `npm ci`（已在 manifest 中声明）安装运行时客户端库。
+
+## 亮点
+
+- **一个安静的工作区** — Today / Upcoming / All / History 视图，Things 风格内联编辑，侧边栏未读徽标，以及 Command Center 快捷新建命令。
+- **零 token 脚本任务** — 按计划运行本地命令或脚本，支持跳过退出码、空输出静默、超时与单任务并发控制。
+- **带前置门禁的 Agent 任务** — 定时运行的 Paseo agent 会话，可由零 token 的 `preRunCommand` 或 silentWhenIdle 门控；支持三种会话模式：全新会话、任务专属持久会话、或继续已有交互会话。
+- **仓库事件触发** — 轮询 GitHub / Gitea / GitLab（含自托管实例）的 issues、pull requests、CI 结果与 releases，命中时以事件详情触发脚本或 agent。
+- **AI 可操作** — 交互式 Paseo agent 可获得完整的 `automations_*` 工具族（`automations_create`、`automations_triggers_create` 等），并可一键接管为 Paseo 默认调度器。
+- **数据本地优先** — 任务、运行历史与日志保存在 `$PASEO_HOME/plugin-data/paseo-automations/`；平台 token 不会离开你的 daemon 机器。
+
+完整参考见 [OVERVIEW.zh-CN.md](OVERVIEW.zh-CN.md)。
+
+## 开发
+
+```bash
+npm install
+npm run check   # 类型检查 + 架构/i18n lint + 移动端审计 + 测试
+```
+
+插件遵循标准 [Paseo 插件布局](https://paseo.sh/docs/plugins)：根目录为运行时入口 `index.server.ts` / `index.client.tsx`，daemon 端逻辑在 `server/`，应用 UI 在 `client/`，Zod 契约在 `shared/`。
+
+## 许可证
+
+[MIT](LICENSE)

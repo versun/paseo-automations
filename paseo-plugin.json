@@ -1,0 +1,28 @@
+{
+  "id": "paseo-automations",
+  "name": "Automations",
+  "description": "Manage local scheduled script and agent jobs plus GitHub, Gitea, and GitLab event triggers in one calm workspace.",
+  "translations": {
+    "zh-CN": {
+      "name": "自动化任务",
+      "description": "在一个安静的工作区中统一管理本地定时脚本与 Agent 任务，以及 GitHub、Gitea、GitLab 事件触发。",
+      "media": [
+        "assets/today-workspace-zh-CN.png",
+        "assets/event-triggers-zh-CN.png",
+        "assets/run-history-zh-CN.png",
+        "assets/settings-scheduler-zh-CN.png"
+      ]
+    }
+  },
+  "icon": "assets/icon.png",
+  "media": [
+    "assets/today-workspace.png",
+    "assets/event-triggers.png",
+    "assets/run-history.png",
+    "assets/settings-scheduler.png"
+  ],
+  "build": [["npm", "ci", "--omit=dev", "--ignore-scripts"]],
+  "requirements": {
+    "paseo": ">=0.17.0"
+  }
+}

@@ -1,0 +1,53 @@
+{
+  "name": "paseo-automations",
+  "version": "1.0.0",
+  "license": "MIT",
+  "type": "module",
+  "description": "Local scheduled script and agent automations with GitHub, Gitea, and GitLab event triggers for Paseo.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/versun/paseo-automations.git"
+  },
+  "author": "versun",
+  "keywords": [
+    "paseo",
+    "paseo-plugin",
+    "automation",
+    "scheduler",
+    "cron"
+  ],
+  "files": [
+    "paseo-plugin.json",
+    "OVERVIEW.md",
+    "OVERVIEW.*.md",
+    "index.client.tsx",
+    "index.server.ts",
+    "client/",
+    "server/",
+    "shared/",
+    "assets/"
+  ],
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "lint": "node ./scripts/check-invariants.mjs",
+    "audit:mobile": "! rg -n \"\\b(document|window|localStorage|sessionStorage|navigator)\\.|className=|onClick=|<\\/?(div|span|p|a|button|input|textarea|select|option|form|label|ul|ol|li|h[1-6]|section|article|header|footer|main|nav|aside|table|tr|td|th|img|pre|code)\\b\" client/ index.client.tsx",
+    "test": "node --import ./test/register.mjs --test test/*.test.ts",
+    "check": "npm run typecheck && npm run lint && npm run audit:mobile && npm test"
+  },
+  "dependencies": {
+    "@getpaseo/client": "0.17.4"
+  },
+  "devDependencies": {
+    "@getpaseo/plugin": "0.17.4",
+    "@tanstack/react-query": "^5.90.11",
+    "@types/node": "^22.20.4",
+    "@types/react": "~19.2.0",
+    "react": "19.1.0",
+    "react-native": "0.81.5",
+    "typescript": "^5.9.3",
+    "zod": "^4.4.3"
+  }
+}
