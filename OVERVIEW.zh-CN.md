@@ -1,31 +1,34 @@
 # 自动化任务
 
-在一个安静的工作区中统一管理本地定时脚本任务、Agent 任务，以及仓库事件触发的任务。
+在 Paseo 的单一工作区中统一管理本地定时脚本、AI Agent 任务以及仓库事件触发任务。
 
 ## 功能
 
-- 运行零 token 消耗的纯本地脚本任务，支持跳过退出码（默认 `2`）与空输出静默。
-- 运行定时 Paseo agent 任务，可选前置门禁脚本（`preRunCommand`）以及 silentWhenIdle 抑制（agent 默认安静完成，仅通过注入的 `automation_notify` 工具主动报告）；支持三种会话模式：每次运行全新后台会话、跨运行复用的任务专属持久会话、或继续已有的交互会话。
-- 使用用户提供的 API token 轮询 GitHub、Gitea 与 GitLab（含自托管实例）的 issues、pull requests / merge requests、CI 流水线结果与 releases，命中匹配事件时运行脚本或 agent。过滤器涵盖条目状态、标签、分支、CI 结论、机器人作者、草稿与评论。
-- 支持时区感知的 5 字段 cron 表达式、固定分钟间隔、运行后自动禁用的单次 `once` 提醒，以及与时间任务统一在同一任务模型中的事件驱动任务。
-- 向交互式 Paseo AI 会话暴露 `automations_*` 管理工具（`exposeToAgents` 开启时），并在设置中提供一键接管 / 恢复按钮与可复制的 `~/.paseo/config.json` 片段，使 Automations 成为 Paseo 默认调度模块，同时保留原生 heartbeats。
-- 保留每个任务的运行历史（默认每任务 200 条）、完整输出日志，以及 `$PASEO_HOME/plugin-data/paseo-automations/` 下 24 小时粒度的 `status-summary.json` 健康摘要。已删除任务的运行记录与日志默认保留 30 天，从每次运行的开始时间计起。
+- **统一调度模型**：在同一任务列表中管理时区感知的 5 字段 `cron` 定时、固定分钟 `interval` 间隔、运行后自动禁用的单次 `once` 提醒，以及仓库 `event` 事件触发任务。
+- **脚本任务**：零 token 消耗执行本地命令，支持超时控制、跳过退出码（默认 `2`）与空输出静默。
+- **Agent 任务**：按计划或事件启动 Paseo Agent 会话，可选零 token 的 `preRun` 前置门禁脚本与 `silentWhenIdle` 静默模式（仅当 Agent 调用 `automation_notify` 时才报告结果），并支持三种会话模式：
+  - `fresh` — 每次运行创建全新后台会话
+  - `reuse_own` — 跨运行复用的任务专属持久会话
+  - `existing_agent` — 继续指定的已有交互式 Paseo 会话
+- **仓库事件触发**：轮询 GitHub、Gitea 与 GitLab（含自托管实例）的 issues、PR/MR、CI 流水线结果与 releases，支持按状态、标签、分支、CI 结论、机器人作者、草稿及评论过滤。
+- **工作区与 AI 工具**：提供 Today、Upcoming、All、History 视图与内联编辑；向交互式 Agent 暴露 `automations_*` 工具；支持在设置中一键接管为 Paseo 默认调度模块（保留原生 heartbeats）。
 
 ## 工作原理
 
-插件运行在 Paseo daemon 的插件子进程中，并维持与本地 daemon 的连接（优先插件 IPC 通道，回退到本地 daemon socket），使无人值守的任务无需打开应用即可启动 agent 会话。定时执行仅在 daemon 运行期间发生；处于补跑窗口（默认 12 小时）内的错过运行会在恢复时补跑一次，更早的错过运行则跳过。
+插件运行在 Paseo daemon 的插件子进程中，并通过本地 IPC（回退至本地 daemon socket）与 daemon 通信，无需打开应用窗口即可在后台执行无人值守任务。
 
-任务、运行历史、事件轮询游标与平台连接凭据均以纯 JSON 文件形式保存在 daemon 机器的 `$PASEO_HOME/plugin-data/paseo-automations/` 目录下。
+所有数据——任务配置、运行历史、轮询游标、输出日志、`status-summary.json` 以及触发器凭据——均以 JSON 文件形式保存在 daemon 主机的 `$PASEO_HOME/plugin-data/paseo-automations/` 目录下。
 
-## 安装前提与设置
+## 配置前提
 
-- 需要 Paseo `>= 0.17.0` 且 daemon 已启用插件，daemon 主机命令路径上需要有 `npm`（安装后用于一次性获取运行时客户端库）。
-- 默认脚本目录为 `~/Automation/scripts`，可在插件设置中修改；同样可配置默认时区、补跑窗口、运行历史上限，以及是否暴露 agent 工具。
-- 事件触发任务需要目标平台的 API token：GitHub personal access token、Gitea access token 或 GitLab personal access token，在插件设置的触发器连接中填写。自托管 Gitea 与 GitLab 实例可通过自定义 base URL 支持。
+- **运行环境**：需要 Paseo `>= 0.17.0`（已启用 daemon 插件）、Node.js `>= 22.18.0`，且 daemon 主机路径中具备 `npm`（首次构建时用于拉取运行时客户端依赖）。
+- **插件设置**：可配置默认脚本目录（`~/Automation/scripts`）、默认时区（`Asia/Shanghai`）、补跑窗口（默认 `720` 分钟 / 12 小时）、运行历史保留上限（每任务 `200` 条；已删除任务保留 `30` 天），以及是否向 Agent 暴露 `automations_*` 工具（`exposeToAgents`）。
+- **触发器连接**：在设置的触发器连接中填写 GitHub personal access token、Gitea access token 或 GitLab personal access token；自托管 Gitea / GitLab 实例可填写自定义 base URL。
+- **默认调度器（可选）**：可在设置中一键切换或复制 `~/.paseo/config.json` 配置片段，将交互式 Agent 的定时调度请求默认交由 `automations_*` 处理。
 
 ## 数据访问与限制
 
-- 平台 API token 以未加密形式保存在 daemon 机器的插件数据目录中，仅发送给其所属平台实例的 API。写入日志前，外发请求的 URL 会抹除 token 内容。
-- Agent 任务的 prompt——包括 issue 或 pull request 标题等事件详情——会发送给该任务 agent 配置所使用的 AI 服务商，与任何其他 Paseo agent 会话相同。
-- 脚本任务按设计会以 daemon 用户的权限执行任意本地命令。
-- 通知保存在历史视图中；外部通知渠道暂未包含。
+- **Daemon 在线要求**：仅在 Paseo daemon 运行期间触发执行。错过但仍在补跑窗口内的任务会在恢复时补跑一次，更早的错过运行则跳过。
+- **凭据存储**：平台 API token 以未加密形式保存在 `$PASEO_HOME/plugin-data/paseo-automations/trigger-credentials.json`（文件权限 `0o600`），且仅发送至所属平台实例的 API；写入日志前会抹除请求 URL 中的 token 信息。
+- **AI 与系统权限**：Agent 任务的 prompt（含命中的事件标题与元数据）会发送给该任务配置所使用的 AI 服务商；脚本任务会以 daemon 用户的系统权限执行本地命令。
+- **通知方式**：运行结果与 Agent 通知会保存在 History 视图及侧边栏未读徽标中；外部通知渠道暂未包含。

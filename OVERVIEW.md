@@ -1,31 +1,34 @@
 # Automations
 
-Manage local scheduled script and agent jobs, plus repository event-triggered jobs, inside Paseo from a single quiet workspace.
+Manage local scheduled scripts, AI agent tasks, and repository event triggers in one workspace inside Paseo.
 
 ## What it does
 
-- Runs pure local script jobs with zero token usage, supporting skip exit codes (default `2`) and empty-output suppression.
-- Runs scheduled Paseo agent jobs with optional pre-run gate scripts (`preRunCommand`) and silentWhenIdle suppression (the agent completes silently unless it explicitly reports through the injected `automation_notify` tool), in three session modes: a fresh background session per run, a job-owned persistent session reused across runs, or continuation of an existing interactive session.
-- Polls GitHub, Gitea, and GitLab (including self-hosted instances) for issues, pull requests or merge requests, CI pipeline results, and releases using user-supplied API tokens, and runs a script or an agent when matching events appear. Filters cover item state, labels, branches, CI conclusions, bot authors, drafts, and comments.
-- Supports timezone-aware 5-field cron schedules, fixed minute intervals, one-shot `once` reminders that automatically disable after running, and event-driven jobs unified into the same job model.
-- Exposes the `automations_*` management tools to interactive Paseo AI sessions (when `exposeToAgents` is enabled) and provides one-click takeover / restore plus a copyable `~/.paseo/config.json` snippet in Settings to make Automations Paseo's default schedule module while preserving native heartbeats.
-- Keeps a per-job run history (default 200 runs per job), full output logs, and a 24-hour `status-summary.json` health summary in `$PASEO_HOME/plugin-data/paseo-automations/`. Runs and logs of deleted jobs are kept for 30 days by default, counted from each run's start time.
+- **Unified schedules:** Run 5-field timezone-aware `cron` jobs, fixed-minute `interval` jobs, one-shot `once` reminders (auto-disabled after running), and repository `event` jobs from the same job list.
+- **Script jobs:** Execute local commands with zero token usage, configurable timeouts, skip exit codes (default `2`), and empty-output suppression.
+- **Agent jobs:** Launch Paseo agent sessions on schedule or on event, with optional zero-token `preRun` gate scripts, `silentWhenIdle` suppression (reporting only when the agent calls `automation_notify`), and three session modes:
+  - `fresh` — new background session per run
+  - `reuse_own` — persistent job-owned session reused across runs
+  - `existing_agent` — continue an existing interactive Paseo session
+- **Repository event triggers:** Poll GitHub, Gitea, and GitLab (including self-hosted instances) for issues, pull/merge requests, CI runs, and releases, filtered by state, labels, branches, CI conclusions, bot authors, drafts, and comments.
+- **Workspace & AI tools:** Provides Today, Upcoming, All, and History views with inline editing, exposes `automations_*` tools to interactive agents, and offers one-click takeover as Paseo's default schedule module while keeping native heartbeats intact.
 
 ## How it works
 
-The plugin runs inside the Paseo daemon's plugin subprocess and maintains a connection to the local daemon (through the plugin IPC channel, falling back to the local daemon socket) so unattended jobs can launch agent sessions without an open app. Scheduled execution only happens while the daemon is running; missed runs within the configured catch-up window (default 12 hours) run once on resume, and older missed runs are skipped.
+The plugin runs inside the Paseo daemon's plugin subprocess and connects to the local daemon (plugin IPC first, local socket fallback) so unattended jobs run even when no app window is open.
 
-Jobs, run history, event poll cursors, and platform connection credentials are stored as plain JSON files under `$PASEO_HOME/plugin-data/paseo-automations/` on the daemon machine.
+All state—jobs, run history, poll cursors, logs, `status-summary.json`, and trigger credentials—is stored as JSON files under `$PASEO_HOME/plugin-data/paseo-automations/` on the daemon host.
 
-## Setup and requirements
+## Setup
 
-- Requires Paseo `>= 0.17.0` with plugins enabled on the daemon, and `npm` on the daemon host's command path (used once after installation to fetch the runtime client library).
-- The default script directory is `~/Automation/scripts` and can be changed in plugin settings, along with the default timezone, catch-up window, run-history limits, and whether agent tools are exposed.
-- Event-triggered jobs need an API token for the target platform: a GitHub personal access token, a Gitea access token, or a GitLab personal access token, entered in the plugin's settings under trigger connections. Self-hosted Gitea and GitLab instances are supported through a custom base URL.
+- **Requirements:** Paseo `>= 0.17.0` with daemon plugins enabled, Node.js `>= 22.18.0`, and `npm` available on the daemon host to fetch the runtime client dependency on first build.
+- **Plugin settings:** Configure the default script directory (`~/Automation/scripts`), default timezone (`Asia/Shanghai`), catch-up window (default `720` minutes / 12 hours), run history retention (`200` runs per job; `30` days for deleted jobs), and whether `automations_*` tools are exposed to agents (`exposeToAgents`).
+- **Event trigger connections:** Add a GitHub personal access token, Gitea access token, or GitLab personal access token under trigger connections in Settings. Provide a custom base URL for self-hosted Gitea or GitLab instances.
+- **Default scheduler (optional):** Use the one-click toggle or copyable `~/.paseo/config.json` snippet in Settings to route scheduling requests from interactive agents to `automations_*`.
 
 ## Data access and limits
 
-- Platform API tokens are stored unencrypted in the plugin's data directory on the daemon machine and are sent only to the API of the platform instance they belong to. Outgoing request URLs are redacted of token material before appearing in logs.
-- Agent job prompts — including event details such as issue or pull request titles — are sent to whichever AI provider the job's agent configuration uses, the same as any other Paseo agent session.
-- Script jobs execute arbitrary local commands with the daemon user's permissions, by design.
-- Notifications are stored in the history view; external notification channels are not included yet.
+- **Daemon uptime:** Jobs only fire while the Paseo daemon is running. Missed runs inside the catch-up window execute once when the daemon resumes; older missed runs are skipped.
+- **Credentials:** Platform API tokens are stored unencrypted with `0o600` file permissions in `$PASEO_HOME/plugin-data/paseo-automations/trigger-credentials.json` and sent only to the configured platform API. Token values are redacted from request URLs in logs.
+- **AI & shell access:** Agent prompts (including matched event titles/metadata) are sent to the job's configured AI provider like any Paseo agent session. Script jobs run local commands under the daemon user's OS permissions.
+- **Notifications:** Run outcomes and agent alerts appear in the History view and sidebar unread badge; external notification channels are not included yet.

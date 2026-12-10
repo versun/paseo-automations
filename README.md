@@ -2,36 +2,37 @@
 
 **English** | [中文](README.zh-CN.md)
 
-**Local scheduled scripts, AI agent tasks, and repository event triggers for [Paseo](https://paseo.sh).** A Things-style calm workspace for cron / interval / one-shot schedules plus GitHub, Gitea, and GitLab event-driven jobs — zero-token scripts, pre-run gated agent tasks, and full run history.
+Local scheduled scripts, AI agent tasks, and repository event triggers for [Paseo](https://paseo.sh).
 
 <p align="center">
-  <img src="assets/today-workspace.png" alt="Automations Today view with due and completed jobs plus an inline-editing detail pane" width="100%" />
+  <img src="assets/today-workspace.png" alt="Automations Today view with due and completed jobs plus inline editing" width="100%" />
 </p>
 <p align="center">
-  <img src="assets/event-triggers.png" alt="All jobs view listing script and agent jobs including GitHub, Gitea, and GitLab event triggers" width="49%" />
-  <img src="assets/run-history.png" alt="History view with run outcomes, event-trigger origins, and expandable raw logs" width="49%" />
+  <img src="assets/event-triggers.png" alt="All jobs view with script, agent, and GitHub/Gitea/GitLab event jobs" width="49%" />
+  <img src="assets/run-history.png" alt="History view with run outcomes, event origins, and logs" width="49%" />
 </p>
 
 ## Install
 
-Requires Paseo `>= 0.17.0` with plugins enabled on the daemon:
+Requires Paseo `>= 0.17.0` with daemon plugins enabled:
 
 ```bash
 paseo plugin add git:versun/paseo-automations
 ```
 
-Paseo compiles the TypeScript sources itself; the clone needs only `npm ci` (declared in the manifest) for the runtime client library.
+## What's included
 
-## Highlights
+| Area | Capabilities |
+| --- | --- |
+| **Workspace** | **Today**, **Upcoming**, **All**, and **History** views, inline detail editing, unread badge, and Command Center shortcuts. |
+| **Schedules** | Timezone-aware 5-field **cron**, fixed **interval**, one-shot **once** reminders, and **event** triggers in one unified job list. |
+| **Script jobs** | Zero-token local commands with skip exit codes (default `2`), empty-output suppression, timeouts, and concurrency guards. |
+| **Agent jobs** | Scheduled Paseo sessions with optional `preRun` gate scripts, `silentWhenIdle` (`automation_notify`), and `fresh`, `reuse_own`, or `existing_agent` session modes. |
+| **Event triggers** | Poll **GitHub**, **Gitea**, and **GitLab** (including self-hosted) for issues, PRs/MRs, CI runs, and releases with label, branch, state, draft, bot, and comment filters. |
+| **AI integration** | Exposes the `automations_*` tools to interactive Paseo sessions and supports one-click takeover as Paseo's default scheduler (preserving native heartbeats). |
+| **Local storage** | Jobs, logs, run history, and credentials stay on your daemon machine under `$PASEO_HOME/plugin-data/paseo-automations/`. |
 
-- **One calm workspace** — Today / Upcoming / All / History views with Things-style inline editing, a sidebar unread badge, and Command Center quick-create commands.
-- **Zero-token script jobs** — Run local commands or scripts on a schedule with skip exit codes, empty-output suppression, timeouts, and per-job concurrency control.
-- **Agent jobs with pre-run gating** — Scheduled Paseo agent sessions, optionally gated by a zero-token `preRunCommand` or by silentWhenIdle, with three session modes: fresh, job-owned persistent, or continuing an existing interactive session.
-- **Repository event triggers** — Poll GitHub / Gitea / GitLab (including self-hosted) for issues, pull requests, CI results, and releases, and fire a script or an agent with the event details.
-- **AI-operable** — Interactive Paseo agents get the full `automations_*` tool family (`automations_create`, `automations_triggers_create`, …) and can take over as Paseo's default scheduler in one click.
-- **Local-first data** — Jobs, run history, and logs live under `$PASEO_HOME/plugin-data/paseo-automations/`; platform tokens never leave your daemon machine.
-
-See [OVERVIEW.md](OVERVIEW.md) for the complete reference.
+See [OVERVIEW.md](OVERVIEW.md) for full details on setup, settings, data handling, and limits.
 
 ## Development
 
@@ -40,7 +41,10 @@ npm install
 npm run check   # typecheck + architecture/i18n lint + mobile audit + tests
 ```
 
-The plugin follows the standard [Paseo plugin layout](https://paseo.sh/docs/plugins): runtime entries `index.server.ts` / `index.client.tsx` at the root, daemon-side logic in `server/`, app UI in `client/`, and Zod contracts in `shared/`.
+Layout:
+- `index.server.ts` / `server/` — daemon scheduler, runner, trigger poller, storage, and agent tools
+- `index.client.tsx` / `client/` — cross-platform React Native UI and i18n (`en` / `zh-CN`)
+- `shared/` — Zod schemas, RPC contracts, and schedule helpers
 
 ## License
 
