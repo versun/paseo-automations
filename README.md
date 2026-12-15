@@ -14,7 +14,7 @@ Local scheduled scripts, AI agent tasks, and repository event triggers for [Pase
 
 ## Install
 
-Requires Paseo `>= 0.17.0` with daemon plugins enabled:
+Requires Paseo `>= 0.18.0` with daemon plugins enabled:
 
 ```bash
 paseo plugin add git:versun/paseo-automations

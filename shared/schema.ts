@@ -1,6 +1,8 @@
 import { z } from "zod";
 
 export const PLUGIN_ID = "paseo-automations";
+export const HISTORY_NOTIFIER_CHANNEL_ID = "history";
+export const PASEO_NOTIFIER_CHANNEL_ID = "paseo";
 export const AUTOMATION_JOB_LABEL = "paseo-automations.jobId";
 export const AUTOMATION_RUN_LABEL = "paseo-automations.runId";
 export const AUTOMATION_SESSION_MODE_LABEL = "paseo-automations.sessionMode";
@@ -35,6 +37,12 @@ export const PluginSettingsSchema = z.object({
 export type PluginSettings = z.infer<typeof PluginSettingsSchema>;
 
 export const DEFAULT_PLUGIN_SETTINGS: PluginSettings = PluginSettingsSchema.parse({});
+
+export function isPaseoNotificationsEnabled(
+  settings: Pick<PluginSettings, "notifications">,
+): boolean {
+  return settings.notifications.channels[PASEO_NOTIFIER_CHANNEL_ID]?.enabled ?? true;
+}
 
 export const TriggerProviderSchema = z.enum(["github", "gitea", "gitlab"]);
 export type TriggerProvider = z.infer<typeof TriggerProviderSchema>;
@@ -162,6 +170,13 @@ export function resolveAgentSessionMode(
   return agent?.sessionMode ?? "fresh";
 }
 
+export function supportsExplicitNotifyPolicy(
+  mode: "script" | "agent",
+  sessionMode?: AgentSessionMode | null,
+): boolean {
+  return mode === "agent" && (sessionMode ?? "fresh") !== "existing_agent";
+}
+
 /**
  * Returns true when an agent configuration change invalidates a bound `reuse_own`
  * persistent session (working directory, provider/model/thinking, or silent-when-idle
@@ -186,6 +201,8 @@ export const NotifyPolicySchema = z.enum([
   "on_result",
   "explicit_only",
 ]);
+
+export type NotifyPolicy = z.infer<typeof NotifyPolicySchema>;
 
 const JobCoreShape = {
   name: z.string().min(1),
@@ -334,6 +351,7 @@ export const NotifierChannelInfoSchema = z.object({
   label: z.string(),
   description: z.string(),
   enabled: z.boolean(),
+  available: z.boolean().default(true),
 });
 
 export type NotifierChannelInfo = z.infer<typeof NotifierChannelInfoSchema>;

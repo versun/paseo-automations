@@ -4,6 +4,8 @@ import {
   buildFormState,
   composeValidatedDraft,
   parseCommaList,
+  patchModeChange,
+  patchSessionModeChange,
   resolveDisplayPollMinutes,
   resolveScheduleRule,
   runDraftFlush,
@@ -549,4 +551,117 @@ test("resolveScheduleRule returns { ok: true, rule: null } for trigger preset in
   assert.equal(triggerState.preset, "trigger");
   const result = resolveScheduleRule(triggerState, "Asia/Shanghai", false, false, fakeT, "en");
   assert.deepEqual(result, { ok: true, rule: null });
+});
+
+test("draft form tracks and composes notifyPolicy edits cleanly", () => {
+  const initial = buildFormState(SAMPLE_JOB, "Asia/Shanghai", []);
+  assert.equal(initial.notifyPolicy, "history_only");
+  const baseline = snapshotDraft(initial);
+
+  const edited: EditorFormState = { ...initial, notifyPolicy: "on_error" };
+  assert.notEqual(snapshotDraft(edited), baseline, "changing notifyPolicy must mark draft dirty");
+
+  const composed = composeValidatedDraft(edited, SAMPLE_JOB, {
+    connections: [],
+    defaultTimeZone: "Asia/Shanghai",
+    t: fakeT,
+    locale: "en",
+  });
+  assert.equal(composed.ok, true);
+  if (composed.ok) {
+    assert.equal(composed.draft.notifyPolicy, "on_error");
+  }
+
+  const reverted: EditorFormState = { ...edited, notifyPolicy: "history_only" };
+  assert.equal(snapshotDraft(reverted), baseline, "reverting notifyPolicy must clear dirty state");
+});
+
+test("draft helpers guard explicit_only notifyPolicy across mode/sessionMode switches and validation", () => {
+  // 1. patchModeChange resets explicit_only when switching to script, leaves other policies alone
+  assert.deepEqual(patchModeChange({ notifyPolicy: "explicit_only" }, "script"), {
+    mode: "script",
+    notifyPolicy: "history_only",
+  });
+  assert.deepEqual(patchModeChange({ notifyPolicy: "on_error" }, "script"), {
+    mode: "script",
+  });
+  assert.deepEqual(patchModeChange({ notifyPolicy: "explicit_only" }, "agent"), {
+    mode: "agent",
+  });
+
+  // 2. patchSessionModeChange resets silentWhenIdle and explicit_only when switching to existing_agent
+  assert.deepEqual(
+    patchSessionModeChange({ silentWhenIdle: true, notifyPolicy: "explicit_only" }, "existing_agent"),
+    {
+      agentSessionMode: "existing_agent",
+      silentWhenIdle: false,
+      notifyPolicy: "history_only",
+    },
+  );
+  assert.deepEqual(
+    patchSessionModeChange({ silentWhenIdle: true, notifyPolicy: "on_result" }, "existing_agent"),
+    {
+      agentSessionMode: "existing_agent",
+      silentWhenIdle: false,
+    },
+  );
+  assert.deepEqual(
+    patchSessionModeChange({ silentWhenIdle: true, notifyPolicy: "explicit_only" }, "reuse_own"),
+    {
+      agentSessionMode: "reuse_own",
+      silentWhenIdle: true,
+    },
+  );
+
+  // 3. composeValidatedDraft rejects script + explicit_only and existing_agent + explicit_only
+  const scriptExplicit: EditorFormState = {
+    ...buildFormState(SAMPLE_JOB, "Asia/Shanghai", []),
+    notifyPolicy: "explicit_only",
+  };
+  const scriptRes = composeValidatedDraft(scriptExplicit, SAMPLE_JOB, {
+    connections: [],
+    defaultTimeZone: "Asia/Shanghai",
+    t: fakeT,
+    locale: "en",
+  });
+  assert.equal(scriptRes.ok, false);
+  if (!scriptRes.ok) {
+    assert.equal(scriptRes.error, "editor.error.explicitNotifyScriptUnsupported");
+  }
+
+  const existingAgentExplicit: EditorFormState = {
+    ...buildFormState(SAMPLE_EVENT_JOB, "Asia/Shanghai", [SAMPLE_CONNECTION]),
+    agentSessionMode: "existing_agent",
+    agentTargetAgentId: "agent_target_1",
+    notifyPolicy: "explicit_only",
+  };
+  const existingRes = composeValidatedDraft(existingAgentExplicit, SAMPLE_EVENT_JOB, {
+    connections: [SAMPLE_CONNECTION],
+    defaultTimeZone: "Asia/Shanghai",
+    t: fakeT,
+    locale: "en",
+  });
+  assert.equal(existingRes.ok, false);
+  if (!existingRes.ok) {
+    assert.equal(existingRes.error, "editor.error.explicitNotifyExistingAgentUnsupported");
+  }
+
+  // 4. composeValidatedDraft allows agent(fresh / reuse_own) + explicit_only
+  for (const sessionMode of ["fresh", "reuse_own"] as const) {
+    const validAgentExplicit: EditorFormState = {
+      ...buildFormState(SAMPLE_EVENT_JOB, "Asia/Shanghai", [SAMPLE_CONNECTION]),
+      agentSessionMode: sessionMode,
+      notifyPolicy: "explicit_only",
+    };
+    const okRes = composeValidatedDraft(validAgentExplicit, SAMPLE_EVENT_JOB, {
+      connections: [SAMPLE_CONNECTION],
+      defaultTimeZone: "Asia/Shanghai",
+      t: fakeT,
+      locale: "en",
+    });
+    assert.equal(okRes.ok, true);
+    if (okRes.ok) {
+      assert.equal(okRes.draft.notifyPolicy, "explicit_only");
+    }
+  }
 });

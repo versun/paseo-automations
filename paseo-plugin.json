@@ -23,6 +23,6 @@
   ],
   "build": [["npm", "ci", "--omit=dev", "--ignore-scripts"]],
   "requirements": {
-    "paseo": ">=0.17.0"
+    "paseo": ">=0.18.0"
   }
 }

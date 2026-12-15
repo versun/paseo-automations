@@ -20,7 +20,9 @@ import {
 } from "../../shared/schedule-time";
 import {
   isEventJob,
+  isPaseoNotificationsEnabled,
   resolveAgentSessionMode,
+  supportsExplicitNotifyPolicy,
   type AutomationJob,
   type AutomationRun,
   type PluginSettings,
@@ -48,6 +50,7 @@ import {
   useJobDraftForm,
   validateTriggerConfig,
   type EditorFormState,
+  type PaseoPushState,
   type SchedulePreset,
 } from "./JobDraftEditor";
 import {
@@ -67,12 +70,19 @@ import {
 } from "./primitives";
 import { deriveJobVisualState, JobStatusDot, RunStatusDot } from "./status-dots";
 
+export interface FocusRunRequest {
+  runId: string;
+  seq: number;
+}
+
 export interface AutomationDetailPaneProps {
   job: AutomationJob;
   recentRuns: AutomationRun[];
+  focusRunRequest?: FocusRunRequest;
   timeZone: string;
   nowIso: string;
   settings: PluginSettings;
+  paseoPushAvailable?: boolean;
   triggerConnections: TriggerConnection[];
   theme: PluginScreenProps["theme"];
   layout: PluginScreenProps["layout"];
@@ -90,9 +100,11 @@ export interface AutomationDetailPaneProps {
 export function AutomationDetailPane({
   job,
   recentRuns,
+  focusRunRequest,
   timeZone,
   nowIso,
   settings,
+  paseoPushAvailable = true,
   triggerConnections,
   theme,
   layout,
@@ -178,25 +190,34 @@ export function AutomationDetailPane({
     t("detail.emptyLog"),
   );
 
-  const [expandedRunIds, setExpandedRunIds] = useState<Record<string, boolean>>({});
+  const [expandedRunIds, setExpandedRunIds] = useState<Record<string, boolean>>(() =>
+    focusRunRequest?.runId ? { [focusRunRequest.runId]: true } : {},
+  );
   const [busy, setBusy] = useState(false);
   const [checking, setChecking] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [schedOpen, setSchedOpen] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const activeKeyRef = useRef<string | null>(entityKey);
+  const initialFocusRunIdRef = useRef<string | null>(focusRunRequest?.runId ?? null);
+  initialFocusRunIdRef.current = focusRunRequest?.runId ?? null;
 
   useEffect(() => {
     activeKeyRef.current = entityKey;
     suppressFlushRef.current = false;
     setConfirmDelete(false);
-    setExpandedRunIds({});
+    setExpandedRunIds(initialFocusRunIdRef.current ? { [initialFocusRunIdRef.current]: true } : {});
     setSchedOpen(false);
     setShowAdvanced(false);
     return () => {
       activeKeyRef.current = null;
     };
   }, [entityKey]);
+
+  useEffect(() => {
+    if (!focusRunRequest?.runId) return;
+    setExpandedRunIds((prev) => (prev[focusRunRequest.runId] ? prev : { ...prev, [focusRunRequest.runId]: true }));
+  }, [focusRunRequest?.runId, focusRunRequest?.seq]);
 
   const activeRun = recentRuns.find((r) => r.status === "running") ?? null;
   const latestRun = recentRuns[0] ?? null;
@@ -418,6 +439,15 @@ export function AutomationDetailPane({
     providerCatalog.preferredProviders,
     locale,
   ]);
+
+  const paseoPushState: PaseoPushState = !paseoPushAvailable
+    ? "unavailable"
+    : isPaseoNotificationsEnabled(settings)
+      ? "enabled"
+      : "disabled";
+  const notifyPolicyUnsupported =
+    form.values.notifyPolicy === "explicit_only" &&
+    !supportsExplicitNotifyPolicy(form.values.mode, form.values.agentSessionMode);
 
   const collapseButton = (onPress: () => void, a11y: string) => (
     <Pressable
@@ -786,7 +816,14 @@ export function AutomationDetailPane({
               )
             ) : null}
 
-            <AdvancedToggleRow open={showAdvanced} onToggle={() => setShowAdvanced((v) => !v)} theme={theme} />
+            <AdvancedToggleRow
+              open={showAdvanced}
+              onToggle={() => setShowAdvanced((v) => !v)}
+              notifyPolicy={form.values.notifyPolicy}
+              paseoPushState={paseoPushState}
+              notifyPolicyUnsupported={notifyPolicyUnsupported}
+              theme={theme}
+            />
           </View>
 
           {showAdvanced ? (
@@ -797,6 +834,7 @@ export function AutomationDetailPane({
                 hostId={hostId}
                 defaultAgent={settings.defaultAgent}
                 scriptsDir={settings.scriptsDir}
+                paseoPushState={paseoPushState}
               />
             </View>
           ) : null}
@@ -1085,6 +1123,7 @@ export function JobCreationPane({
   preset,
   hostId,
   settings,
+  paseoPushAvailable = true,
   triggerConnections,
   theme,
   layout,
@@ -1095,6 +1134,7 @@ export function JobCreationPane({
   preset: SchedulePreset | undefined;
   hostId: string;
   settings: PluginSettings;
+  paseoPushAvailable?: boolean;
   triggerConnections: TriggerConnection[];
   theme: PluginScreenProps["theme"];
   layout: PluginScreenProps["layout"];
@@ -1114,6 +1154,15 @@ export function JobCreationPane({
     defaultTimeZone: settings.defaultTimeZone,
     onSaved: onCreatedJob,
   });
+
+  const paseoPushState: PaseoPushState = !paseoPushAvailable
+    ? "unavailable"
+    : isPaseoNotificationsEnabled(settings)
+      ? "enabled"
+      : "disabled";
+  const notifyPolicyUnsupported =
+    form.values.notifyPolicy === "explicit_only" &&
+    !supportsExplicitNotifyPolicy(form.values.mode, form.values.agentSessionMode);
 
   return (
     <View
@@ -1187,7 +1236,14 @@ export function JobCreationPane({
               {form.values.mode === "script" ? t("detail.scriptSection") : t("detail.agentSection")}
             </SectionTitle>
             <DraftExecutionInput form={form} theme={theme} />
-            <AdvancedToggleRow open={showAdvanced} onToggle={() => setShowAdvanced((v) => !v)} theme={theme} />
+            <AdvancedToggleRow
+              open={showAdvanced}
+              onToggle={() => setShowAdvanced((v) => !v)}
+              notifyPolicy={form.values.notifyPolicy}
+              paseoPushState={paseoPushState}
+              notifyPolicyUnsupported={notifyPolicyUnsupported}
+              theme={theme}
+            />
           </View>
 
           {showAdvanced ? (
@@ -1198,6 +1254,7 @@ export function JobCreationPane({
                 hostId={hostId}
                 defaultAgent={settings.defaultAgent}
                 scriptsDir={settings.scriptsDir}
+                paseoPushState={paseoPushState}
               />
             </View>
           ) : null}

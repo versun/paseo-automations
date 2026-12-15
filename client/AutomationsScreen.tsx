@@ -4,8 +4,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { PanResponder, Platform, Pressable, Text, View, type ViewStyle } from "react-native";
 import { automationsWatchSub, getSnapshotRpc } from "../shared/rpc";
-import { DEFAULT_PLUGIN_SETTINGS, type AutomationJob } from "../shared/schema";
-import { AutomationDetailPane, JobCreationPane } from "./components/JobDetailPane";
+import { DEFAULT_PLUGIN_SETTINGS, PASEO_NOTIFIER_CHANNEL_ID, type AutomationJob } from "../shared/schema";
+import { AutomationDetailPane, JobCreationPane, type FocusRunRequest } from "./components/JobDetailPane";
 import type { EditorFormState, SchedulePreset } from "./components/JobDraftEditor";
 import { ActionButton, errorMessage, UnreadBadge, useLiveNow } from "./components/primitives";
 import { SettingsModal, type SettingsTab } from "./components/SettingsModal";
@@ -121,7 +121,12 @@ export function AutomationsScreen({ theme, host, layout, params, navigation }: P
   const [historyFilterRequest, setHistoryFilterRequest] = useState<HistoryFilterRequest | undefined>(() =>
     params.view === "history" && isValidHistoryFilter(params.filter) ? { filter: params.filter, seq: 1 } : undefined,
   );
-  const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
+  const [selectedJobId, setSelectedJobId] = useState<string | null>(() =>
+    params.jobId?.trim() ? params.jobId.trim() : null,
+  );
+  const [focusRunRequest, setFocusRunRequest] = useState<FocusRunRequest | undefined>(() =>
+    params.jobId?.trim() && params.runId?.trim() ? { runId: params.runId.trim(), seq: 1 } : undefined,
+  );
   // Detail pane width: null means half of the container, measured on first layout.
   const [detailWidth, setDetailWidth] = useState<number | null>(null);
   const [isResizingDetail, setIsResizingDetail] = useState(false);
@@ -146,7 +151,16 @@ export function AutomationsScreen({ theme, host, layout, params, navigation }: P
     isValidTab(params.view) ? `${params.view}:${params.filter ?? ""}:${params.nonce ?? ""}` : null,
   );
   const handledActionKeyRef = useRef<string | null>(null);
+  const handledTargetKeyRef = useRef<string | null>(
+    params.jobId?.trim()
+      ? `${params.jobId.trim()}:${params.runId?.trim() ?? ""}:${params.nonce ?? ""}`
+      : null,
+  );
+  const pendingDeepLinkJobIdRef = useRef<string | null>(
+    params.jobId?.trim() ? params.jobId.trim() : null,
+  );
   const filterSeqRef = useRef(1);
+  const focusRunSeqRef = useRef(1);
   const seenInitialWatchRef = useRef(false);
 
   // Flush any dirty draft before switching hosts or unmounting the screen.
@@ -158,9 +172,14 @@ export function AutomationsScreen({ theme, host, layout, params, navigation }: P
     [host.id],
   );
 
+  const prevHostIdRef = useRef(host.id);
   useEffect(() => {
+    if (prevHostIdRef.current === host.id) return;
+    prevHostIdRef.current = host.id;
     seenInitialWatchRef.current = false;
+    pendingDeepLinkJobIdRef.current = null;
     setSelectedJobId(null);
+    setFocusRunRequest(undefined);
     setCreating(null);
     setSettingsOpen(false);
   }, [host.id]);
@@ -168,7 +187,9 @@ export function AutomationsScreen({ theme, host, layout, params, navigation }: P
   const handleSelectJob = (jobId: string | null) => {
     // Re-selecting the already-open job must not flush (no navigation).
     if (jobId !== selectedJobId || creating) flushPaneDraft();
+    pendingDeepLinkJobIdRef.current = null;
     setCreating(null);
+    setFocusRunRequest(undefined);
     setSelectedJobId(jobId);
   };
   const selectTab = (tab: ActiveTab) => {
@@ -182,8 +203,10 @@ export function AutomationsScreen({ theme, host, layout, params, navigation }: P
   };
   const startCreating = (preset?: SchedulePreset) => {
     flushPaneDraft();
+    pendingDeepLinkJobIdRef.current = null;
     setSettingsOpen(false);
     setSelectedJobId(null);
+    setFocusRunRequest(undefined);
     setCreating({ preset });
   };
   const openSettings = (tab: SettingsTab = "general") => {
@@ -197,10 +220,12 @@ export function AutomationsScreen({ theme, host, layout, params, navigation }: P
       if (handledViewKeyRef.current !== viewKey) {
         handledViewKeyRef.current = viewKey;
         flushPaneDraft();
+        pendingDeepLinkJobIdRef.current = null;
         if (params.view === "history" && isValidHistoryFilter(params.filter)) openHistoryWithFilter(params.filter);
         else selectTab(params.view);
         setCreating(null);
         setSelectedJobId(null);
+        setFocusRunRequest(undefined);
       }
     }
     if (params.action === "new" || params.action === "new-trigger") {
@@ -215,7 +240,28 @@ export function AutomationsScreen({ theme, host, layout, params, navigation }: P
         }
       }
     }
-  }, [params.view, params.filter, params.action, params.nonce]);
+    const targetJobId = params.jobId?.trim();
+    if (targetJobId) {
+      const targetRunId = params.runId?.trim();
+      const targetKey = `${targetJobId}:${targetRunId ?? ""}:${params.nonce ?? ""}`;
+      if (handledTargetKeyRef.current !== targetKey) {
+        handledTargetKeyRef.current = targetKey;
+        pendingDeepLinkJobIdRef.current = targetJobId;
+        if (targetJobId !== selectedJobId || creating) flushPaneDraft();
+        setSettingsOpen(false);
+        setCreating(null);
+        setSelectedJobId(targetJobId);
+        if (targetRunId) {
+          focusRunSeqRef.current += 1;
+          setFocusRunRequest({ runId: targetRunId, seq: focusRunSeqRef.current });
+        } else {
+          setFocusRunRequest(undefined);
+        }
+      }
+    } else {
+      handledTargetKeyRef.current = null;
+    }
+  }, [params.view, params.filter, params.action, params.jobId, params.runId, params.nonce]);
 
   const snapshotQuery = useQuery({
     queryKey: ["automations", "snapshot", host.id],
@@ -249,6 +295,8 @@ export function AutomationsScreen({ theme, host, layout, params, navigation }: P
   // null until the snapshot loads, so history rows are not mislabelled as deleted.
   const liveJobIds = useMemo(() => (snapshot ? new Set(snapshot.jobs.map((j) => j.id)) : null), [snapshot]);
   const settings = snapshot?.settings ?? DEFAULT_PLUGIN_SETTINGS;
+  const paseoChannel = snapshot?.channels?.find((ch) => ch.id === PASEO_NOTIFIER_CHANNEL_ID);
+  const paseoPushAvailable = paseoChannel ? (paseoChannel.available ?? true) : true;
   const recentRunsByJob = snapshot?.recentRunsByJob ?? {};
   const unreadFailureCount = snapshot?.unreadFailureCount ?? 0;
   const timeZone = settings.defaultTimeZone;
@@ -260,7 +308,16 @@ export function AutomationsScreen({ theme, host, layout, params, navigation }: P
 
   useEffect(() => {
     if (!snapshot || snapshotQuery.isFetching) return;
-    if (selectedJobId && !selectedJob) setSelectedJobId(null);
+    if (selectedJobId && !selectedJob) {
+      if (pendingDeepLinkJobIdRef.current === selectedJobId) {
+        pendingDeepLinkJobIdRef.current = null;
+        openHistoryWithFilter("all");
+      }
+      setSelectedJobId(null);
+      setFocusRunRequest(undefined);
+    } else if (selectedJob && pendingDeepLinkJobIdRef.current === selectedJob.id) {
+      pendingDeepLinkJobIdRef.current = null;
+    }
   }, [selectedJobId, selectedJob, snapshot, snapshotQuery.isFetching]);
 
   const patchSnapshotJob = (job: AutomationJob) => {
@@ -348,7 +405,9 @@ export function AutomationsScreen({ theme, host, layout, params, navigation }: P
 
   const closeDetail = (opts?: { flush?: boolean }) => {
     if (opts?.flush !== false) flushPaneDraft();
+    pendingDeepLinkJobIdRef.current = null;
     setSelectedJobId(null);
+    setFocusRunRequest(undefined);
   };
   const handleSavedJob = (job: AutomationJob) => {
     patchSnapshotJob(job);
@@ -361,13 +420,16 @@ export function AutomationsScreen({ theme, host, layout, params, navigation }: P
       preset={creating.preset}
       hostId={host.id}
       settings={settings}
+      paseoPushAvailable={paseoPushAvailable}
       triggerConnections={triggerConnections}
       theme={theme}
       layout={layout}
       onCancel={() => setCreating(null)}
       onCreatedJob={(job) => {
         patchSnapshotJob(job);
+        pendingDeepLinkJobIdRef.current = null;
         setCreating(null);
+        setFocusRunRequest(undefined);
         setSelectedJobId(job.id);
         refreshAll();
       }}
@@ -378,9 +440,11 @@ export function AutomationsScreen({ theme, host, layout, params, navigation }: P
       key={`${host.id}:job:${selectedJob.id}`}
       job={selectedJob}
       recentRuns={recentRunsByJob[selectedJob.id] ?? []}
+      focusRunRequest={focusRunRequest}
       timeZone={timeZone}
       nowIso={liveNowIso}
       settings={settings}
+      paseoPushAvailable={paseoPushAvailable}
       triggerConnections={triggerConnections}
       theme={theme}
       layout={layout}

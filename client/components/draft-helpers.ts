@@ -7,9 +7,11 @@ import {
 import {
   isEventJob,
   resolveAgentSessionMode,
+  supportsExplicitNotifyPolicy,
   type AgentSessionMode,
   type AutomationJob,
   type AutomationJobDraft,
+  type NotifyPolicy,
   type ScheduleRule,
 } from "../../shared/schema";
 import {
@@ -67,6 +69,7 @@ export interface EditorFormState extends TriggerScheduleDraftFields {
   preRunInjectOutput: boolean;
   silentWhenIdle: boolean;
   agentTimeoutSec: string;
+  notifyPolicy: NotifyPolicy;
 }
 
 export type TextFieldKey = {
@@ -77,6 +80,31 @@ export type ScheduleFormFields = Pick<
   EditorFormState,
   "preset" | "hour" | "minute" | "weekday" | "intervalMinutes" | "onceText" | "cronExpr" | "timeZone"
 >;
+
+export function patchModeChange(
+  values: Pick<EditorFormState, "notifyPolicy">,
+  nextMode: "script" | "agent",
+): Partial<EditorFormState> {
+  return {
+    mode: nextMode,
+    ...(nextMode === "script" && values.notifyPolicy === "explicit_only"
+      ? { notifyPolicy: "history_only" }
+      : {}),
+  };
+}
+
+export function patchSessionModeChange(
+  values: Pick<EditorFormState, "silentWhenIdle" | "notifyPolicy">,
+  nextSessionMode: AgentSessionMode,
+): Partial<EditorFormState> {
+  return {
+    agentSessionMode: nextSessionMode,
+    silentWhenIdle: nextSessionMode === "existing_agent" ? false : values.silentWhenIdle,
+    ...(nextSessionMode === "existing_agent" && values.notifyPolicy === "explicit_only"
+      ? { notifyPolicy: "history_only" }
+      : {}),
+  };
+}
 
 export function getTriggerResourceFlags(resources: readonly TriggerResource[]) {
   const hasIssueOrPr = resources.includes("issues") || resources.includes("pull_requests");
@@ -225,6 +253,7 @@ export function buildFormState(
     preRunInjectOutput: agent?.preRun?.injectOutput ?? true,
     silentWhenIdle: agent?.silentWhenIdle ?? false,
     agentTimeoutSec: msToSecText(agent?.timeoutMs ?? 600_000),
+    notifyPolicy: job?.notifyPolicy ?? "history_only",
   };
 }
 
@@ -429,6 +458,19 @@ export function composeValidatedDraft(
   const execResult = buildExecutionFields(values, editingJob, t);
   if (!execResult.ok) return execResult;
 
+  if (
+    values.notifyPolicy === "explicit_only" &&
+    !supportsExplicitNotifyPolicy(values.mode, values.agentSessionMode)
+  ) {
+    return {
+      ok: false,
+      error:
+        values.mode === "script"
+          ? t("editor.error.explicitNotifyScriptUnsupported")
+          : t("editor.error.explicitNotifyExistingAgentUnsupported"),
+    };
+  }
+
   const jobDraft: AutomationJobDraft = {
     id: editingJob?.id,
     name: values.name.trim(),
@@ -437,7 +479,7 @@ export function composeValidatedDraft(
     enabled: editingJob?.enabled ?? true,
     mode: values.mode,
     schedule,
-    notifyPolicy: editingJob?.notifyPolicy ?? "history_only",
+    notifyPolicy: values.notifyPolicy,
     notifyChannels: editingJob?.notifyChannels,
     ...execResult.fields,
   };

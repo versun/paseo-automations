@@ -3,14 +3,21 @@ import { useRpc } from "@getpaseo/plugin/client";
 import { Icon, Modal, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, useWindowDimensions, View } from "react-native";
-import { updateSettingsRpc } from "../../shared/rpc";
+import { testNotificationRpc, updateSettingsRpc } from "../../shared/rpc";
 import { isValidTimeZone } from "../../shared/schedule-time";
-import type { NotifierChannelInfo, PluginSettings } from "../../shared/schema";
+import {
+  HISTORY_NOTIFIER_CHANNEL_ID,
+  PASEO_NOTIFIER_CHANNEL_ID,
+  isPaseoNotificationsEnabled,
+  type NotifierChannelInfo,
+  type PluginSettings,
+} from "../../shared/schema";
 import type { TriggerConnection } from "../../shared/trigger";
 import { useAppTranslation } from "../messages";
 import { AgentModelPicker } from "./AgentModelPicker";
 import { DefaultSchedulerCard } from "./DefaultSchedulerCard";
 import {
+  ActionButton,
   ChipButton,
   CompactTextInput,
   createFormStyles,
@@ -35,6 +42,7 @@ interface SettingsFormState {
   maxRunsPerJob: string;
   deletedJobRunRetentionDays: string;
   exposeToAgents: boolean;
+  paseoNotificationsEnabled: boolean;
 }
 
 const CATCHUP_RANGE = [0, 10080] as const;
@@ -54,12 +62,14 @@ const buildSettingsForm = (s: PluginSettings): SettingsFormState => ({
   maxRunsPerJob: String(s.maxRunsPerJob),
   deletedJobRunRetentionDays: String(s.deletedJobRunRetentionDays),
   exposeToAgents: s.exposeToAgents,
+  paseoNotificationsEnabled: isPaseoNotificationsEnabled(s),
 });
 
 function isSettingsFormDirty(values: SettingsFormState, settings: PluginSettings): boolean {
   const base = buildSettingsForm(settings);
   return (
     values.exposeToAgents !== base.exposeToAgents ||
+    values.paseoNotificationsEnabled !== base.paseoNotificationsEnabled ||
     (["scriptsDir", "defaultTimeZone", "provider", "model", "thinking", "catchUpMinutes", "maxRunsPerJob", "deletedJobRunRetentionDays"] as const).some(
       (k) => values[k].trim() !== base[k].trim(),
     )
@@ -212,12 +222,14 @@ export function SettingsModal({
   const { t } = useAppTranslation();
   const toast = useToast();
   const updateSettings = useRpc(updateSettingsRpc);
+  const testNotification = useRpc(testNotificationRpc);
   const { height: windowHeight } = useWindowDimensions();
 
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [values, setValues] = useState(() => buildSettingsForm(settings));
   const [validationError, setValidationError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [testingPush, setTestingPush] = useState(false);
   const [connectionEditing, setConnectionEditing] = useState(false);
   const initializedHostRef = useRef<string | null>(null);
 
@@ -293,6 +305,16 @@ export function SettingsModal({
           maxRunsPerJob: maxRunsCheck.value,
           deletedJobRunRetentionDays: retentionCheck.value,
           exposeToAgents: values.exposeToAgents,
+          notifications: {
+            ...settings.notifications,
+            channels: {
+              ...settings.notifications.channels,
+              [PASEO_NOTIFIER_CHANNEL_ID]: {
+                config: settings.notifications.channels[PASEO_NOTIFIER_CHANNEL_ID]?.config ?? {},
+                enabled: values.paseoNotificationsEnabled,
+              },
+            },
+          },
         },
       });
       toast.show(t("settings.savedToast"), { variant: "success" });
@@ -302,6 +324,38 @@ export function SettingsModal({
       showError(errorMessage(error));
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleTestPush = async () => {
+    if (testingPush) return;
+    setTestingPush(true);
+    try {
+      const res = await testNotification({
+        title: t("settings.channelPaseoTestTitle"),
+        body: t("settings.channelPaseoTestBody"),
+      });
+      switch (res.status) {
+        case "sent":
+          toast.show(t("settings.channelPaseoTestSent"), { variant: "success" });
+          break;
+        case "suppressed":
+          toast.show(t("settings.channelPaseoTestSuppressed"), { variant: "info" });
+          break;
+        case "deduplicated":
+          toast.show(t("settings.channelPaseoTestDeduplicated"), { variant: "info" });
+          break;
+        case "rate_limited":
+          toast.error(t("settings.channelPaseoTestRateLimited"));
+          break;
+        case "unavailable":
+          toast.error(t("settings.channelPaseoTestUnavailable"));
+          break;
+      }
+    } catch (error) {
+      toast.error(errorMessage(error));
+    } finally {
+      setTestingPush(false);
     }
   };
 
@@ -567,7 +621,9 @@ export function SettingsModal({
               <View style={{ gap: 6 }}>
                 <SectionHeading label={t("settings.channelsSection")} theme={theme} />
                 <View style={{ ...form.card, overflow: "hidden" }}>
-                  {channels.map((ch, idx) => (
+                  {channels.map((ch, idx) => {
+                    const paseoAvailable = ch.available ?? true;
+                    return (
                     <View
                       key={ch.id}
                       style={{
@@ -578,20 +634,62 @@ export function SettingsModal({
                         borderTopColor: theme.colors.border,
                       }}
                     >
-                      <Text style={{ color: theme.colors.foreground, fontSize: 13, fontWeight: "500", flexShrink: 1 }}>
-                        {ch.id === "history" ? t("settings.channelHistoryLabel") : ch.label}
-                      </Text>
-                      <Text
-                        style={{
-                          color: ch.enabled ? theme.colors.statusSuccess : theme.colors.foregroundMuted,
-                          fontSize: 12,
-                          flexShrink: 1,
-                        }}
-                      >
-                        {ch.enabled ? t("settings.channelEnabled") : t("settings.channelDisabled")}
-                      </Text>
+                      {ch.id === PASEO_NOTIFIER_CHANNEL_ID ? (
+                        <>
+                          <View style={{ flex: 1, minWidth: 160, gap: 2 }}>
+                            <Text style={{ color: theme.colors.foreground, fontSize: 13, fontWeight: "500" }}>
+                              {t("settings.channelPaseoLabel")}
+                            </Text>
+                            <Text
+                              style={{
+                                color: paseoAvailable ? theme.colors.foregroundMuted : theme.colors.statusWarning,
+                                fontSize: 11,
+                                lineHeight: 16,
+                              }}
+                            >
+                              {paseoAvailable
+                                ? t("settings.channelPaseoDesc")
+                                : t("settings.channelPaseoUnavailableHint")}
+                            </Text>
+                          </View>
+                          <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexShrink: 0 }}>
+                            <ActionButton
+                              label={testingPush ? t("settings.channelPaseoTesting") : t("settings.channelPaseoTest")}
+                              icon="Bell"
+                              disabled={!paseoAvailable || testingPush || !values.paseoNotificationsEnabled}
+                              onPress={() => void handleTestPush()}
+                              theme={theme}
+                            />
+                            <ToggleSwitch
+                              value={paseoAvailable ? values.paseoNotificationsEnabled : false}
+                              disabled={!paseoAvailable}
+                              onToggle={() =>
+                                updateForm({ paseoNotificationsEnabled: !values.paseoNotificationsEnabled })
+                              }
+                              theme={theme}
+                              accessibilityLabel={t("settings.channelPaseoLabel")}
+                            />
+                          </View>
+                        </>
+                      ) : (
+                        <>
+                          <Text style={{ color: theme.colors.foreground, fontSize: 13, fontWeight: "500", flexShrink: 1 }}>
+                            {ch.id === HISTORY_NOTIFIER_CHANNEL_ID ? t("settings.channelHistoryLabel") : ch.label}
+                          </Text>
+                          <Text
+                            style={{
+                              color: ch.enabled ? theme.colors.statusSuccess : theme.colors.foregroundMuted,
+                              fontSize: 12,
+                              flexShrink: 1,
+                            }}
+                          >
+                            {ch.enabled ? t("settings.channelEnabled") : t("settings.channelDisabled")}
+                          </Text>
+                        </>
+                      )}
                     </View>
-                  ))}
+                    );
+                  })}
                 </View>
               </View>
             ) : null}

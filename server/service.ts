@@ -38,7 +38,7 @@ import type {
   FlatUpdateJobInput,
 } from "./agent-tools";
 import type { DaemonConnectionManager } from "./connection";
-import type { DefaultNotificationDispatcher } from "./notifier";
+import type { DefaultNotificationDispatcher, PaseoNotifierChannel, TestNotificationResult } from "./notifier";
 import type { AutomationRunner } from "./runner";
 import type { AutomationScheduler } from "./scheduler";
 import { resolveWorkingDir, type AutomationStorage } from "./storage";
@@ -96,6 +96,18 @@ export function validateJobDraft(
     }
   }
   validateExecutionSpec(draft.mode, draft.script, draft.agent);
+  if (draft.notifyPolicy === "explicit_only") {
+    if (draft.mode === "script") {
+      throw new Error(
+        "脚本模式不支持「主动通知（explicit_only）」推送策略；该策略仅适用于可调用 automation_notify 的 Agent 任务（fresh / reuse_own 会话模式）。",
+      );
+    }
+    if (draft.mode === "agent" && resolveAgentSessionMode(draft.agent) === "existing_agent") {
+      throw new Error(
+        "指定已有会话模式（existing_agent）不支持「主动通知（explicit_only）」推送策略；该策略仅适用于 fresh 或 reuse_own 会话模式的 Agent 任务。",
+      );
+    }
+  }
 }
 
 export interface ListJobsFilter {
@@ -411,6 +423,7 @@ export class AutomationService {
   private readonly scheduler: AutomationScheduler;
   private readonly connection: DaemonConnectionManager;
   private readonly notifier: DefaultNotificationDispatcher;
+  private readonly paseoNotifier?: PaseoNotifierChannel;
   private readonly notifySubscribers: (reason: string) => void;
   private readonly triggerPoller?: TriggerPoller;
   private readonly triggerFetch?: TriggerFetchFn;
@@ -421,6 +434,7 @@ export class AutomationService {
     scheduler: AutomationScheduler;
     connection: DaemonConnectionManager;
     notifier: DefaultNotificationDispatcher;
+    paseoNotifier?: PaseoNotifierChannel;
     notifySubscribers: (reason: string) => void;
     triggerPoller?: TriggerPoller;
     triggerFetch?: TriggerFetchFn;
@@ -430,6 +444,7 @@ export class AutomationService {
     this.scheduler = deps.scheduler;
     this.connection = deps.connection;
     this.notifier = deps.notifier;
+    this.paseoNotifier = deps.paseoNotifier;
     this.notifySubscribers = deps.notifySubscribers;
     this.triggerPoller = deps.triggerPoller;
     this.triggerFetch = deps.triggerFetch;
@@ -696,6 +711,11 @@ export class AutomationService {
     });
     this.notifySubscribers("settings_updated");
     return saved;
+  }
+
+  async testNotification(input?: { title?: string; body?: string }): Promise<TestNotificationResult> {
+    if (!this.paseoNotifier) return { status: "unavailable" };
+    return this.paseoNotifier.sendTest(input);
   }
 
   async getStatus(): Promise<AutomationStatusOverview> {

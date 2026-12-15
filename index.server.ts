@@ -3,7 +3,7 @@ import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin
 import type { ZodType, input as ZodInput, output as ZodOutput } from "zod";
 import { AutomationAgentTools } from "./server/agent-tools";
 import { DaemonConnectionManager } from "./server/connection";
-import { DefaultNotificationDispatcher } from "./server/notifier";
+import { DefaultNotificationDispatcher, PaseoNotifierChannel } from "./server/notifier";
 import { AutomationRunner } from "./server/runner";
 import { AutomationScheduler } from "./server/scheduler";
 import { AutomationService } from "./server/service";
@@ -23,6 +23,7 @@ import {
   runJobNowRpc,
   saveJobRpc,
   saveTriggerConnectionRpc,
+  testNotificationRpc,
   testTriggerConnectionRpc,
   toggleJobRpc,
   updateSettingsRpc,
@@ -33,6 +34,8 @@ export default function contribute(server: PluginServerContext) {
   const storage = new AutomationStorage();
   const connection = new DaemonConnectionManager();
   const notifier = new DefaultNotificationDispatcher();
+  const paseoNotifier = new PaseoNotifierChannel(server.notifications);
+  notifier.register(paseoNotifier);
   const agentTools = new AutomationAgentTools();
 
   const subscribers = new Set<(event: AutomationWatchEvent) => void>();
@@ -72,6 +75,7 @@ export default function contribute(server: PluginServerContext) {
     scheduler,
     connection,
     notifier,
+    paseoNotifier,
     notifySubscribers,
     triggerPoller,
   });
@@ -127,6 +131,7 @@ export default function contribute(server: PluginServerContext) {
   handleRpc(updateSettingsRpc, async ({ settings }) => ({
     settings: await service.updateSettings(settings),
   }));
+  handleRpc(testNotificationRpc, (input) => service.testNotification(input));
   handleRpc(saveTriggerConnectionRpc, async ({ draft }) => ({
     connection: await service.saveTriggerConnection(draft),
   }));

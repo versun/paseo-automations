@@ -6,12 +6,20 @@ import test from "node:test";
 import type { PaseoApi } from "@getpaseo/client";
 import { defineTranslations } from "@getpaseo/plugin/client";
 import { PluginTranslationRuntime } from "@getpaseo/plugin/client/host";
-import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
+import type {
+  PluginHandlerContext,
+  PluginNotifications,
+  PluginNotificationSendInput,
+  PluginNotificationSendResult,
+  PluginServerContext,
+} from "@getpaseo/plugin/server";
 import contribute from "../index.server";
 import { AUTOMATIONS_SYSTEM_PROMPT, AutomationAgentTools } from "../server/agent-tools";
 import { DaemonConnectionManager } from "../server/connection";
 import {
   DefaultNotificationDispatcher,
+  PaseoNotifierChannel,
+  buildPaseoNotificationPayload,
   type AutomationNotificationEvent,
   type AutomationNotifierChannel,
 } from "../server/notifier";
@@ -75,6 +83,7 @@ import {
 } from "../shared/schedule-time";
 import {
   AUTOMATION_JOB_LABEL,
+  DEFAULT_PLUGIN_SETTINGS,
   AUTOMATION_RUN_LABEL,
   AUTOMATION_SESSION_MODE_LABEL,
   AgentExecutionSchema,
@@ -7501,4 +7510,398 @@ test("time zone picker metadata, offsets, common list, and region/query filterin
   assert.equal(formatIsoInTimeZone(winterDate, "Asia/Shanghai"), "2026-01-15T20:00:00+08:00");
   assert.equal(formatIsoInTimeZone(winterDate, "UTC"), "2026-01-15T12:00:00Z");
   assert.equal(formatIsoInTimeZone(winterDate, "Invalid/Zone"), winterDate.toISOString());
+});
+
+test("buildPaseoNotificationPayload formats title/body cleanly, truncates surrogate-safely, and bounds open/data", () => {
+  // 1. Failure event uses job-scoped failure key and screen deep-link
+  const failedPayload = buildPaseoNotificationPayload({
+    runId: "run_fail_1",
+    jobId: "job_sync",
+    jobName: "Nightly Sync",
+    mode: "script",
+    status: "failed",
+    severity: "error",
+    title: "Nightly Sync 执行失败",
+    body: "ECONNREFUSED 127.0.0.1:5432",
+    occurredAt: "2026-12-15T01:00:00.000Z",
+    explicit: false,
+  });
+  assert.equal(failedPayload.title, "Nightly Sync 执行失败");
+  assert.equal(failedPayload.body, "ECONNREFUSED 127.0.0.1:5432");
+  assert.equal(failedPayload.key, "job:job_sync:failed");
+  assert.deepEqual(failedPayload.open, {
+    type: "screen",
+    screenId: "main",
+    params: { jobId: "job_sync", runId: "run_fail_1" },
+  });
+  assert.deepEqual(failedPayload.data, {
+    jobId: "job_sync",
+    runId: "run_fail_1",
+    status: "failed",
+  });
+
+  // 2. Script success avoids repeating identical summary in title + body
+  const scriptPayload = buildPaseoNotificationPayload({
+    runId: "run_ok_1",
+    jobId: "job_backup",
+    jobName: "Backup",
+    mode: "script",
+    status: "success",
+    severity: "success",
+    title: "Backed up 12 files",
+    body: "Backed up 12 files\nTotal: 42 MB",
+    occurredAt: "2026-12-15T02:00:00.000Z",
+    explicit: false,
+  });
+  assert.equal(scriptPayload.title, "Backup");
+  assert.equal(scriptPayload.body, "Backed up 12 files\nTotal: 42 MB");
+  assert.equal(scriptPayload.key, "run:run_ok_1");
+
+  // 3. Explicit agent notification combines job name + headline and strips duplicate **title** prefix from body
+  const explicitPayload = buildPaseoNotificationPayload({
+    runId: "run_explicit_1",
+    jobId: "trg_pr",
+    jobName: "PR Watcher",
+    mode: "agent",
+    status: "success",
+    severity: "success",
+    title: "PR #42 needs review",
+    body: "**PR #42 needs review**\nAlice opened a new PR touching auth middleware.",
+    occurredAt: "2026-12-15T03:00:00.000Z",
+    explicit: true,
+  });
+  assert.equal(explicitPayload.title, "PR Watcher: PR #42 needs review");
+  assert.equal(explicitPayload.body, "Alice opened a new PR touching auth middleware.");
+  assert.equal(explicitPayload.key, "run:run_explicit_1");
+
+  // 4. Surrogate-safe truncation respects Paseo's 160/500 char limits and oversized IDs fall back cleanly
+  const longEmoji = "🚀".repeat(400);
+  const longId = "x".repeat(400);
+  const boundedPayload = buildPaseoNotificationPayload({
+    runId: longId,
+    jobId: longId,
+    jobName: longEmoji,
+    mode: "script",
+    status: "failed",
+    severity: "error",
+    title: "",
+    body: longEmoji,
+    occurredAt: "2026-12-15T04:00:00.000Z",
+    explicit: false,
+  });
+  assert.ok(boundedPayload.title.length > 0 && boundedPayload.title.length <= 160);
+  assert.ok(boundedPayload.body.length > 0 && boundedPayload.body.length <= 500);
+  assert.ok((boundedPayload.key?.length ?? 0) <= 128);
+  assert.equal(Buffer.from(boundedPayload.title, "utf8").toString("utf8"), boundedPayload.title);
+  assert.equal(Buffer.from(boundedPayload.body, "utf8").toString("utf8"), boundedPayload.body);
+  assert.deepEqual(boundedPayload.open, { type: "screen", screenId: "main" });
+  assert.ok(Buffer.byteLength(JSON.stringify(boundedPayload.open), "utf8") <= 1024);
+  if (boundedPayload.data !== undefined) {
+    assert.ok(Buffer.byteLength(JSON.stringify(boundedPayload.data), "utf8") <= 1024);
+  }
+});
+
+test("PaseoNotifierChannel enforces policy/channel/global toggle, handles all Paseo statuses, and integrates with runner", async () => {
+  const sentInputs: PluginNotificationSendInput[] = [];
+  let nextResult: PluginNotificationSendResult = { status: "sent", notificationId: "ntf_1" };
+  const fakeNotifications: PluginNotifications = {
+    async send(input) {
+      sentInputs.push(input);
+      return nextResult;
+    },
+  };
+
+  // Unavailable channel when server.notifications is absent
+  const unavailableChannel = new PaseoNotifierChannel(undefined);
+  assert.equal(unavailableChannel.isAvailable(), false);
+  assert.equal(unavailableChannel.isEnabled(DEFAULT_PLUGIN_SETTINGS), false);
+  assert.deepEqual(await unavailableChannel.sendTest(), { status: "unavailable" });
+
+  const unavailableDispatcher = new DefaultNotificationDispatcher();
+  unavailableDispatcher.register(unavailableChannel);
+  const unavailablePaseoInfo = unavailableDispatcher
+    .listChannels(DEFAULT_PLUGIN_SETTINGS)
+    .find((c) => c.id === "paseo");
+  assert.equal(unavailablePaseoInfo?.available, false);
+  assert.equal(unavailablePaseoInfo?.enabled, false);
+  assert.equal(
+    unavailableDispatcher.listChannels(DEFAULT_PLUGIN_SETTINGS).find((c) => c.id === "history")?.available,
+    true,
+  );
+
+  // Enabled by default when server.notifications is present
+  const paseoChannel = new PaseoNotifierChannel(fakeNotifications);
+  const dispatcher = new DefaultNotificationDispatcher();
+  dispatcher.register(paseoChannel);
+
+  const defaultChannels = dispatcher.listChannels(DEFAULT_PLUGIN_SETTINGS);
+  const defaultPaseoInfo = defaultChannels.find((c) => c.id === "paseo");
+  assert.equal(defaultPaseoInfo?.available, true);
+  assert.equal(defaultPaseoInfo?.enabled, true);
+
+  const disabledSettings = {
+    ...DEFAULT_PLUGIN_SETTINGS,
+    notifications: {
+      channels: {
+        paseo: { enabled: false, config: {} },
+      },
+    },
+  };
+  const disabledPaseoInfo = dispatcher.listChannels(disabledSettings).find((c) => c.id === "paseo");
+  assert.equal(disabledPaseoInfo?.available, true);
+  assert.equal(disabledPaseoInfo?.enabled, false);
+
+  const baseEvent: AutomationNotificationEvent = {
+    runId: "run_1",
+    jobId: "job_1",
+    jobName: "Check Alerts",
+    mode: "agent",
+    status: "success",
+    severity: "success",
+    title: "All clear",
+    body: "Checked 3 endpoints",
+    occurredAt: "2026-12-15T05:00:00.000Z",
+    explicit: false,
+  };
+
+  // Global disabled blocks delivery even when policy matches
+  await dispatcher.dispatch(baseEvent, { notifyPolicy: "on_result" }, disabledSettings);
+  assert.equal(sentInputs.length, 0);
+
+  // history_only never pushes
+  await dispatcher.dispatch({ ...baseEvent, status: "failed", severity: "error" }, { notifyPolicy: "history_only" }, DEFAULT_PLUGIN_SETTINGS);
+  assert.equal(sentInputs.length, 0);
+
+  // on_error pushes only on failed
+  await dispatcher.dispatch(baseEvent, { notifyPolicy: "on_error" }, DEFAULT_PLUGIN_SETTINGS);
+  assert.equal(sentInputs.length, 0);
+  await dispatcher.dispatch({ ...baseEvent, status: "failed", severity: "error" }, { notifyPolicy: "on_error" }, DEFAULT_PLUGIN_SETTINGS);
+  assert.equal(sentInputs.length, 1);
+
+  // on_result skips skipped, pushes success & failed
+  await dispatcher.dispatch({ ...baseEvent, status: "skipped", severity: "info" }, { notifyPolicy: "on_result" }, DEFAULT_PLUGIN_SETTINGS);
+  assert.equal(sentInputs.length, 1);
+  await dispatcher.dispatch(baseEvent, { notifyPolicy: "on_result" }, DEFAULT_PLUGIN_SETTINGS);
+  assert.equal(sentInputs.length, 2);
+
+  // explicit_only pushes only when explicit is true
+  await dispatcher.dispatch(baseEvent, { notifyPolicy: "explicit_only" }, DEFAULT_PLUGIN_SETTINGS);
+  assert.equal(sentInputs.length, 2);
+  await dispatcher.dispatch({ ...baseEvent, explicit: true }, { notifyPolicy: "explicit_only" }, DEFAULT_PLUGIN_SETTINGS);
+  assert.equal(sentInputs.length, 3);
+
+  // notifyChannels exclusion respected
+  await dispatcher.dispatch(baseEvent, { notifyPolicy: "on_result", notifyChannels: ["other"] }, DEFAULT_PLUGIN_SETTINGS);
+  assert.equal(sentInputs.length, 3);
+  await dispatcher.dispatch(baseEvent, { notifyPolicy: "on_result", notifyChannels: ["paseo"] }, DEFAULT_PLUGIN_SETTINGS);
+  assert.equal(sentInputs.length, 4);
+
+  // sendTest maps all 4 Paseo statuses cleanly
+  nextResult = { status: "sent", notificationId: "ntf_test_1" };
+  assert.deepEqual(await paseoChannel.sendTest({ title: "Ping", body: "Pong" }), {
+    status: "sent",
+    notificationId: "ntf_test_1",
+  });
+  nextResult = { status: "suppressed", reason: "focused" };
+  assert.deepEqual(await paseoChannel.sendTest(), { status: "suppressed", reason: "focused" });
+  nextResult = { status: "deduplicated" };
+  assert.deepEqual(await paseoChannel.sendTest(), { status: "deduplicated" });
+  nextResult = { status: "rate_limited" };
+  assert.deepEqual(await paseoChannel.sendTest(), { status: "rate_limited" });
+
+  // End-to-end runner integration: failing script job with on_error dispatches to Paseo
+  sentInputs.length = 0;
+  nextResult = { status: "sent", notificationId: "ntf_e2e_1" };
+  const tempDir = await mkdtemp(join(tmpdir(), "paseo-auto-paseo-notify-"));
+  try {
+    const storage = new AutomationStorage(tempDir);
+    await storage.init();
+    const connection = new DaemonConnectionManager();
+    const agentTools = new AutomationAgentTools();
+    const runner = new AutomationRunner(storage, connection, agentTools, dispatcher, () => {});
+    const job = await storage.saveJob({
+      name: "Mobile Push Script",
+      enabled: true,
+      mode: "script",
+      schedule: { kind: "interval", minutes: 60 },
+      script: {
+        command: "echo disk full >&2; exit 1",
+        timeoutMs: 10_000,
+        skipExitCodes: [2],
+        skipOnEmptyOutput: true,
+      },
+      notifyPolicy: "on_error",
+    });
+
+    const launched = await runner.launchJob(job, "manual", new Date());
+    const finished = await waitForRunCompletion(storage, job.id, launched.id);
+    assert.equal(finished.status, "failed");
+    assert.equal(sentInputs.length, 1);
+    assert.equal(sentInputs[0]?.title, "Mobile Push Script 执行失败");
+    assert.match(sentInputs[0]?.body ?? "", /disk full/);
+    assert.equal(sentInputs[0]?.key, `job:${job.id}:failed`);
+    assert.deepEqual(sentInputs[0]?.open, {
+      type: "screen",
+      screenId: "main",
+      params: { jobId: job.id, runId: launched.id },
+    });
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("validateJobDraft and AutomationService reject notifyPolicy=explicit_only for script and existing_agent modes", async () => {
+  const tempDir = await mkdtemp(join(tmpdir(), "paseo-auto-explicit-guard-"));
+  try {
+    const storage = new AutomationStorage(tempDir);
+    await storage.init();
+    const connection = new DaemonConnectionManager();
+    const agentTools = new AutomationAgentTools();
+    const notifier = new DefaultNotificationDispatcher();
+    const runner = new AutomationRunner(storage, connection, agentTools, notifier, () => {});
+    const scheduler = new AutomationScheduler(storage, runner);
+    const service = new AutomationService({
+      storage,
+      runner,
+      scheduler,
+      connection,
+      notifier,
+      notifySubscribers: () => {},
+    });
+
+    // 1. saveJob rejects script + explicit_only
+    await assert.rejects(
+      () =>
+        service.saveJob({
+          name: "Script Explicit",
+          enabled: true,
+          mode: "script",
+          schedule: { kind: "interval", minutes: 30 },
+          script: {
+            command: "echo hi",
+            timeoutMs: 60_000,
+            skipExitCodes: [2],
+            skipOnEmptyOutput: true,
+          },
+          notifyPolicy: "explicit_only",
+        }),
+      /脚本模式不支持.*explicit_only/,
+    );
+
+    // 2. saveJob rejects agent(existing_agent) + explicit_only
+    await assert.rejects(
+      () =>
+        service.saveJob({
+          name: "Existing Agent Explicit",
+          enabled: true,
+          mode: "agent",
+          schedule: { kind: "interval", minutes: 30 },
+          agent: {
+            prompt: "Check status",
+            silentWhenIdle: false,
+            timeoutMs: 60_000,
+            sessionMode: "existing_agent",
+            targetAgentId: "agent_123",
+          },
+          notifyPolicy: "explicit_only",
+        }),
+      /existing_agent.*explicit_only/,
+    );
+
+    // 3. saveJob allows agent(fresh) and agent(reuse_own) with explicit_only
+    const freshAgent = await service.saveJob({
+      name: "Fresh Agent Explicit",
+      enabled: true,
+      mode: "agent",
+      schedule: { kind: "interval", minutes: 30 },
+      agent: {
+        prompt: "Check status",
+        silentWhenIdle: false,
+        timeoutMs: 60_000,
+        sessionMode: "fresh",
+      },
+      notifyPolicy: "explicit_only",
+    });
+    assert.equal(freshAgent.notifyPolicy, "explicit_only");
+
+    const reuseOwnAgent = await service.saveJob({
+      name: "Reuse Own Explicit",
+      enabled: true,
+      mode: "agent",
+      schedule: { kind: "interval", minutes: 30 },
+      agent: {
+        prompt: "Check status",
+        silentWhenIdle: false,
+        timeoutMs: 60_000,
+        sessionMode: "reuse_own",
+      },
+      notifyPolicy: "explicit_only",
+    });
+    assert.equal(reuseOwnAgent.notifyPolicy, "explicit_only");
+
+    // 4. Flat create rejects script + explicit_only and existing_agent + explicit_only
+    await assert.rejects(
+      () =>
+        service.createJobFromFlat({
+          name: "Flat Script Explicit",
+          mode: "script",
+          scheduleKind: "interval",
+          intervalMinutes: 15,
+          command: "echo hi",
+          notifyPolicy: "explicit_only",
+        }),
+      /脚本模式不支持.*explicit_only/,
+    );
+    await assert.rejects(
+      () =>
+        service.createJobFromFlat({
+          name: "Flat Existing Explicit",
+          mode: "agent",
+          scheduleKind: "interval",
+          intervalMinutes: 15,
+          prompt: "Check status",
+          sessionMode: "existing_agent",
+          targetAgentId: "agent_123",
+          notifyPolicy: "explicit_only",
+        }),
+      /existing_agent.*explicit_only/,
+    );
+
+    // 5. Flat update rejects switching an explicit_only agent job to script or existing_agent without changing notifyPolicy
+    await assert.rejects(
+      () =>
+        service.updateJobFromFlat(freshAgent.id, {
+          mode: "script",
+          command: "echo hi",
+        }),
+      /脚本模式不支持.*explicit_only/,
+    );
+    await assert.rejects(
+      () =>
+        service.updateJobFromFlat(freshAgent.id, {
+          sessionMode: "existing_agent",
+          targetAgentId: "agent_123",
+        }),
+      /existing_agent.*explicit_only/,
+    );
+
+    // 6. Flat update succeeds when simultaneously updating notifyPolicy to a supported value
+    const switchedToExisting = await service.updateJobFromFlat(freshAgent.id, {
+      sessionMode: "existing_agent",
+      targetAgentId: "agent_123",
+      notifyPolicy: "on_error",
+    });
+    assert.equal(switchedToExisting.job.notifyPolicy, "on_error");
+    assert.equal(switchedToExisting.job.agent?.sessionMode, "existing_agent");
+
+    const switchedToScript = await service.updateJobFromFlat(reuseOwnAgent.id, {
+      mode: "script",
+      command: "echo hi",
+      notifyPolicy: "history_only",
+    });
+    assert.equal(switchedToScript.job.mode, "script");
+    assert.equal(switchedToScript.job.notifyPolicy, "history_only");
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
 });

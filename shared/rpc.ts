@@ -191,6 +191,29 @@ export const pollJobNowRpc = defineRpc({
   }),
 });
 
+export const NotificationSendStatusSchema = z.enum([
+  "sent",
+  "suppressed",
+  "deduplicated",
+  "rate_limited",
+  "unavailable",
+]);
+
+export type NotificationSendStatus = z.infer<typeof NotificationSendStatusSchema>;
+
+export const testNotificationRpc = defineRpc({
+  name: "automations.notifications.test",
+  input: z.object({
+    title: z.string().max(160).optional(),
+    body: z.string().max(500).optional(),
+  }),
+  output: z.object({
+    status: NotificationSendStatusSchema,
+    notificationId: z.string().optional(),
+    reason: z.string().optional(),
+  }),
+});
+
 export const automationsWatchSub = defineSubscription({
   name: "automations.watch",
   input: z.object({}),

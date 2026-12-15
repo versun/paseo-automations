@@ -8,7 +8,9 @@ import { formatScheduleHuman, isValidTimeZone } from "../../shared/schedule-time
 import {
   hasPersistentSessionConfigChanged,
   isEventJob,
+  supportsExplicitNotifyPolicy,
   type AutomationJob,
+  type NotifyPolicy,
   type PluginSettings,
 } from "../../shared/schema";
 import type { TriggerConnection } from "../../shared/trigger";
@@ -21,6 +23,8 @@ import {
   didPersistentSessionReset,
   parseCommaList,
   parseStrictInt,
+  patchModeChange,
+  patchSessionModeChange,
   resolveDisplayPollMinutes,
   resolveScheduleRule,
   runDraftFlush,
@@ -37,6 +41,7 @@ import {
   createFormStyles,
   errorMessage,
   formatMinutePreset,
+  getNotifyPolicyLabel,
   TimeZoneSelect,
   ToggleSwitch,
 } from "./primitives";
@@ -49,6 +54,8 @@ export {
   type EditorFormState,
   type SchedulePreset,
 };
+
+export type PaseoPushState = "enabled" | "disabled" | "unavailable";
 
 const WEEKDAYS = [
   { labelKey: "editor.weekday.d1", value: 1 },
@@ -77,6 +84,12 @@ const SESSION_MODES = [
   ["fresh", "editor.sessionShort.fresh"],
   ["reuse_own", "editor.sessionShort.reuse_own"],
   ["existing_agent", "editor.sessionShort.existing_agent"],
+] as const;
+const NOTIFY_POLICIES = [
+  ["history_only", "editor.notifyPolicy.history_only"],
+  ["on_error", "editor.notifyPolicy.on_error"],
+  ["on_result", "editor.notifyPolicy.on_result"],
+  ["explicit_only", "editor.notifyPolicy.explicit_only"],
 ] as const;
 
 export interface JobDraftForm {
@@ -452,7 +465,7 @@ export function DraftModeSeg({
             accessibilityRole="button"
             accessibilityState={{ selected: active }}
             disabled={disabled}
-            onPress={() => form.setField("mode", modeKey)}
+            onPress={() => form.patchValues(patchModeChange(form.values, modeKey))}
             style={{
               flexDirection: "row",
               alignItems: "center",
@@ -743,17 +756,22 @@ export function DraftAdvancedPanel({
   hostId,
   defaultAgent,
   scriptsDir,
+  paseoPushState,
 }: {
   form: JobDraftForm;
   theme: PluginTheme;
   hostId: string;
   defaultAgent: PluginSettings["defaultAgent"];
   scriptsDir: string;
+  paseoPushState: PaseoPushState;
 }) {
   const { t } = useAppTranslation();
   const formStyle = createFormStyles(theme);
   const values = form.values;
   const isExistingSession = values.agentSessionMode === "existing_agent";
+  const explicitNotifySupported = supportsExplicitNotifyPolicy(values.mode, values.agentSessionMode);
+  const explicitNotifyLegacyUnsupported =
+    values.notifyPolicy === "explicit_only" && !explicitNotifySupported;
 
   return (
     <View style={{ gap: 10 }}>
@@ -825,12 +843,7 @@ export function DraftAdvancedPanel({
                   key={modeKey}
                   label={t(labelKey)}
                   active={values.agentSessionMode === modeKey}
-                  onPress={() =>
-                    form.patchValues({
-                      agentSessionMode: modeKey,
-                      silentWhenIdle: modeKey === "existing_agent" ? false : values.silentWhenIdle,
-                    })
-                  }
+                  onPress={() => form.patchValues(patchSessionModeChange(values, modeKey))}
                   theme={theme}
                 />
               ))}
@@ -941,6 +954,48 @@ export function DraftAdvancedPanel({
           ) : null}
         </>
       )}
+
+      <View style={{ height: 1, backgroundColor: theme.colors.border }} />
+
+      <View style={{ gap: 6 }}>
+        <FieldRow label={t("editor.notifyPolicyLabel")} theme={theme} wrap gap={8}>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 5 }}>
+            {NOTIFY_POLICIES.filter(
+              ([policyKey]) =>
+                policyKey !== "explicit_only" ||
+                explicitNotifySupported ||
+                values.notifyPolicy === "explicit_only",
+            ).map(([policyKey, labelKey]) => (
+              <ChipButton
+                key={policyKey}
+                label={t(labelKey)}
+                active={values.notifyPolicy === policyKey}
+                onPress={() => form.setField("notifyPolicy", policyKey)}
+                theme={theme}
+              />
+            ))}
+          </View>
+        </FieldRow>
+        {values.notifyPolicy !== "history_only" ? (
+          <Text
+            style={{
+              color:
+                explicitNotifyLegacyUnsupported || paseoPushState !== "enabled"
+                  ? theme.colors.statusWarning
+                  : theme.colors.foregroundMuted,
+              fontSize: 11,
+            }}
+          >
+            {explicitNotifyLegacyUnsupported
+              ? t("editor.notifyExplicitUnsupportedWarning")
+              : paseoPushState === "unavailable"
+                ? t("editor.notifyHostUnavailableWarning")
+                : paseoPushState === "disabled"
+                  ? t("editor.notifyGlobalDisabledWarning")
+                  : t("editor.notifyPolicyHint")}
+          </Text>
+        ) : null}
+      </View>
     </View>
   );
 }
@@ -948,35 +1003,72 @@ export function DraftAdvancedPanel({
 export function AdvancedToggleRow({
   open,
   onToggle,
+  notifyPolicy,
+  paseoPushState = "enabled",
+  notifyPolicyUnsupported = false,
   theme,
 }: {
   open: boolean;
   onToggle: () => void;
+  notifyPolicy?: NotifyPolicy;
+  paseoPushState?: PaseoPushState;
+  notifyPolicyUnsupported?: boolean;
   theme: PluginTheme;
 }) {
   const { t } = useAppTranslation();
+  const pushActive = Boolean(notifyPolicy && notifyPolicy !== "history_only");
+  const pushWarn = pushActive && (paseoPushState !== "enabled" || notifyPolicyUnsupported);
+  const pillColor = pushActive
+    ? pushWarn
+      ? theme.colors.statusWarning
+      : theme.colors.accent
+    : theme.colors.foregroundMuted;
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityState={{ expanded: open }}
-      accessibilityLabel={t("editor.advancedToggle")}
-      onPress={onToggle}
-      style={{
-        flexDirection: "row",
-        alignItems: "center",
-        gap: 6,
-        paddingHorizontal: 8,
-        paddingVertical: 6,
-        borderRadius: 7,
-        alignSelf: "flex-start",
-        backgroundColor: open ? theme.colors.surface2 : "transparent",
-      }}
-    >
-      <Icon name="SlidersHorizontal" size={13} color={open ? theme.colors.foreground : theme.colors.foregroundMuted} />
-      <Text style={{ fontSize: 12, fontWeight: "500", color: open ? theme.colors.foreground : theme.colors.foregroundMuted }}>
-        {t("editor.advancedToggle")}
-      </Text>
-      <Icon name={open ? "ChevronDown" : "ChevronRight"} size={13} color={theme.colors.foregroundMuted} />
-    </Pressable>
+    <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        accessibilityLabel={t("editor.advancedToggle")}
+        onPress={onToggle}
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 6,
+          paddingHorizontal: 8,
+          paddingVertical: 6,
+          borderRadius: 7,
+          backgroundColor: open ? theme.colors.surface2 : "transparent",
+        }}
+      >
+        <Icon name="SlidersHorizontal" size={13} color={open ? theme.colors.foreground : theme.colors.foregroundMuted} />
+        <Text style={{ fontSize: 12, fontWeight: "500", color: open ? theme.colors.foreground : theme.colors.foregroundMuted }}>
+          {t("editor.advancedToggle")}
+        </Text>
+        <Icon name={open ? "ChevronDown" : "ChevronRight"} size={13} color={theme.colors.foregroundMuted} />
+      </Pressable>
+      {notifyPolicy ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t("editor.notifyPolicyLabel")}
+          onPress={onToggle}
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 5,
+            paddingHorizontal: 8,
+            paddingVertical: 5,
+            borderRadius: 7,
+            backgroundColor: pushActive ? theme.colors.surface2 : "transparent",
+          }}
+        >
+          <Icon name={pushActive ? "Bell" : "BellOff"} size={12} color={pillColor} />
+          <Text style={{ fontSize: 11, fontWeight: pushActive ? "500" : "400", color: pillColor }}>
+            {pushActive
+              ? t("detail.notify", { policy: getNotifyPolicyLabel(t, notifyPolicy) })
+              : getNotifyPolicyLabel(t, notifyPolicy)}
+          </Text>
+        </Pressable>
+      ) : null}
+    </View>
   );
 }

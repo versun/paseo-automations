@@ -6,7 +6,7 @@
 
 ## 安装
 
-需要 Paseo `>= 0.17.0`，且 daemon 已启用插件：
+需要 Paseo `>= 0.18.0`，且 daemon 已启用插件：
 
 ```bash
 paseo plugin add git:versun/paseo-automations

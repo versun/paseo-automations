@@ -21,7 +21,7 @@
 
 ## 配置前提
 
-- **运行环境**：需要 Paseo `>= 0.17.0`（已启用 daemon 插件）、Node.js `>= 22.18.0`，且 daemon 主机路径中具备 `npm`（首次构建时用于拉取运行时客户端依赖）。
+- **运行环境**：需要 Paseo `>= 0.18.0`（已启用 daemon 插件）、Node.js `>= 22.18.0`，且 daemon 主机路径中具备 `npm`（首次构建时用于拉取运行时客户端依赖）。
 - **插件设置**：可配置默认脚本目录（`~/Automation/scripts`）、默认时区（`Asia/Shanghai`）、补跑窗口（默认 `720` 分钟 / 12 小时）、运行历史保留上限（每任务 `200` 条；已删除任务保留 `30` 天），以及是否向 Agent 暴露 `automations_*` 工具（`exposeToAgents`）。
 - **触发器连接**：在设置的触发器连接中填写 GitHub personal access token、Gitea access token 或 GitLab personal access token；自托管 Gitea / GitLab 实例可填写自定义 base URL。
 - **默认调度器（可选）**：可在设置中一键切换或复制 `~/.paseo/config.json` 配置片段，将交互式 Agent 的定时调度请求默认交由 `automations_*` 处理。

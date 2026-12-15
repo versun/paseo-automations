@@ -21,7 +21,7 @@ All state—jobs, run history, poll cursors, logs, `status-summary.json`, and tr
 
 ## Setup
 
-- **Requirements:** Paseo `>= 0.17.0` with daemon plugins enabled, Node.js `>= 22.18.0`, and `npm` available on the daemon host to fetch the runtime client dependency on first build.
+- **Requirements:** Paseo `>= 0.18.0` with daemon plugins enabled, Node.js `>= 22.18.0`, and `npm` available on the daemon host to fetch the runtime client dependency on first build.
 - **Plugin settings:** Configure the default script directory (`~/Automation/scripts`), default timezone (`Asia/Shanghai`), catch-up window (default `720` minutes / 12 hours), run history retention (`200` runs per job; `30` days for deleted jobs), and whether `automations_*` tools are exposed to agents (`exposeToAgents`).
 - **Event trigger connections:** Add a GitHub personal access token, Gitea access token, or GitLab personal access token under trigger connections in Settings. Provide a custom base URL for self-hosted Gitea or GitLab instances.
 - **Default scheduler (optional):** Use the one-click toggle or copyable `~/.paseo/config.json` snippet in Settings to route scheduling requests from interactive agents to `automations_*`.

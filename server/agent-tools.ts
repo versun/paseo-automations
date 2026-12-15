@@ -54,6 +54,7 @@ export const AUTOMATIONS_SYSTEM_PROMPT =
   "For `mode: \"agent\"`, `sessionMode` supports `\"fresh\"` (default: new background session per run), " +
   "`\"reuse_own\"` (a job-owned persistent background session reused across runs; reset via `automations_update` or `automations_triggers_update` with `resetSession: true`), " +
   "and `\"existing_agent\"` (continue an existing Paseo session by `targetAgentId`; incompatible with `silentWhenIdle`, use `preRunCommand` for zero-token gating). " +
+  "Set `notifyPolicy` (`\"history_only\"` default/silent, `\"on_error\"`, `\"on_result\"`, or `\"explicit_only\"` — `agent` jobs with `fresh` or `reuse_own` sessionMode only) to deliver Paseo desktop, web, and mobile push notifications. " +
   "Use the unified `automations_list`, `automations_get`, `automations_update`, `automations_toggle`, `automations_run_now`, `automations_cancel`, `automations_delete`, `automations_runs`, and `automations_run_log` tools across both time-scheduled and event-triggered jobs " +
   "(deletion only stops future triggers — in-flight runs finish naturally, and History keeps the deleted job's runs/logs from the last 30 days by default, counted from each run's start time). " +
   "Keep using Paseo's native `create_heartbeat` / `delete_heartbeat` ONLY for lightweight reminders that wake up THIS current conversation session without full automation scheduling, preRun gating, or run history.";
@@ -89,7 +90,9 @@ const SharedExecutionFlatFields = {
   preRunTimeoutMs: z.number().int().min(1000).max(MAX_EXECUTION_TIMEOUT_MS).optional().describe("Timeout in ms for preRunCommand (default 120000)"),
   preRunSkipExitCodes: z.array(z.number().int()).optional().describe("Exit codes from preRunCommand that skip agent (default [2])"),
   preRunInjectOutput: z.boolean().optional().describe("Inject preRunCommand stdout into the agent prompt (default true)"),
-  notifyPolicy: NotifyPolicySchema.optional().describe("Notification policy (default `history_only`)"),
+  notifyPolicy: NotifyPolicySchema.optional().describe(
+    "Paseo push notification policy: `history_only` (default, silent), `on_error` (push on failure), `on_result` (push on output or failure), or `explicit_only` (push only when agent calls `automation_notify`; supported only for `agent` jobs with `fresh` or `reuse_own` sessionMode)",
+  ),
 };
 
 const CreateJobInputSchema = z.object({
