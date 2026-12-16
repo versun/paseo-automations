@@ -5,13 +5,13 @@
 ## 功能
 
 - **统一调度模型**：在同一任务列表中管理时区感知的 5 字段 `cron` 定时、固定分钟 `interval` 间隔、运行后自动禁用的单次 `once` 提醒，以及仓库 `event` 事件触发任务。
-- **脚本任务**：零 token 消耗执行本地命令，支持超时控制、跳过退出码（默认 `2`）与空输出静默。
-- **Agent 任务**：按计划或事件启动 Paseo Agent 会话，可选零 token 的 `preRun` 前置门禁脚本与 `silentWhenIdle` 静默模式（仅当 Agent 调用 `automation_notify` 时才报告结果），并支持三种会话模式：
+- **脚本任务**：零 token 消耗执行本地命令，支持超时控制、跳过退出码（默认 `2`），以及在通知开启时的空输出静默。
+- **Agent 任务**：按计划或事件启动 Paseo Agent 会话，可选零 token 的 `preRun` 前置门禁脚本与通知开启时的 `silentWhenIdle` 静默模式（仅当 Agent 调用 `automation_notify` 时才报告结果），并支持三种会话模式：
   - `fresh` — 每次运行创建全新后台会话
   - `reuse_own` — 跨运行复用的任务专属持久会话
   - `existing_agent` — 继续指定的已有交互式 Paseo 会话
 - **仓库事件触发**：轮询 GitHub、Gitea 与 GitLab（含自托管实例）的 issues、PR/MR、CI 流水线结果与 releases，支持按状态、标签、分支、CI 结论、机器人作者、草稿及评论过滤。
-- **工作区与 AI 工具**：提供 Today、Upcoming、All、History 视图与内联编辑；向交互式 Agent 暴露 `automations_*` 工具；支持在设置中一键接管为 Paseo 默认调度模块（保留原生 heartbeats）。
+- **工作区与 AI 工具**：提供 Today、Upcoming、All、History 视图（支持全部 / 成功 / 失败筛选）与内联编辑；向交互式 Agent 暴露 `automations_*` 工具；支持在设置中一键接管为 Paseo 默认调度模块（保留原生 heartbeats）。
 
 ## 工作原理
 
@@ -31,4 +31,4 @@
 - **Daemon 在线要求**：仅在 Paseo daemon 运行期间触发执行。错过但仍在补跑窗口内的任务会在恢复时补跑一次，更早的错过运行则跳过。
 - **凭据存储**：平台 API token 以未加密形式保存在 `$PASEO_HOME/plugin-data/paseo-automations/trigger-credentials.json`（文件权限 `0o600`），且仅发送至所属平台实例的 API；写入日志前会抹除请求 URL 中的 token 信息。
 - **AI 与系统权限**：Agent 任务的 prompt（含命中的事件标题与元数据）会发送给该任务配置所使用的 AI 服务商；脚本任务会以 daemon 用户的系统权限执行本地命令。
-- **通知方式**：运行结果与 Agent 通知会保存在 History 视图及侧边栏未读徽标中，并支持通过 Paseo 原生推送发送至桌面端、网页端和手机端（支持在设置中全局开关及按任务单独开关；第三方外部通知渠道暂未包含）。
+- **通知方式**：运行结果与 Agent 通知会保存在 History 视图及侧边栏未读徽标中。Paseo 原生推送可发送至桌面端、网页端和手机端，并支持在设置中全局开关及按任务单独开关（开启为 `notifyPolicy: "on_result"`，关闭为 `"history_only"`）。关闭任务通知时，该任务的空输出静默与无结果静默也会一并停用。第三方外部通知渠道暂未包含。

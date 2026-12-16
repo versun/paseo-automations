@@ -24,11 +24,12 @@ paseo plugin add git:versun/paseo-automations
 
 | Area | Capabilities |
 | --- | --- |
-| **Workspace** | **Today**, **Upcoming**, **All**, and **History** views, inline detail editing, unread badge, and Command Center shortcuts. |
+| **Workspace** | **Today**, **Upcoming**, **All**, and **History** views with all/success/failed filters, inline detail editing, unread badge, and Command Center shortcuts. |
 | **Schedules** | Timezone-aware 5-field **cron**, fixed **interval**, one-shot **once** reminders, and **event** triggers in one unified job list. |
-| **Script jobs** | Zero-token local commands with skip exit codes (default `2`), empty-output suppression, timeouts, and concurrency guards. |
-| **Agent jobs** | Scheduled Paseo sessions with optional `preRun` gate scripts, `silentWhenIdle` (`automation_notify`), and `fresh`, `reuse_own`, or `existing_agent` session modes. |
+| **Script jobs** | Zero-token local commands with skip exit codes (default `2`), empty-output suppression while job notifications are on, timeouts, and concurrency guards. |
+| **Agent jobs** | Scheduled Paseo sessions with optional `preRun` gate scripts, `silentWhenIdle` (`automation_notify`) while job notifications are on, and `fresh`, `reuse_own`, or `existing_agent` session modes. |
 | **Event triggers** | Poll **GitHub**, **Gitea**, and **GitLab** (including self-hosted) for issues, PRs/MRs, CI runs, and releases with label, branch, state, draft, bot, and comment filters. |
+| **Notifications** | History-first records plus native Paseo push notifications to desktop, web, and mobile, controlled globally and per job (`on_result` / `history_only`). |
 | **AI integration** | Exposes the `automations_*` tools to interactive Paseo sessions and supports one-click takeover as Paseo's default scheduler (preserving native heartbeats). |
 | **Local storage** | Jobs, logs, run history, and credentials stay on your daemon machine under `$PASEO_HOME/plugin-data/paseo-automations/`. |
 

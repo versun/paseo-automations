@@ -5,13 +5,13 @@ Manage local scheduled scripts, AI agent tasks, and repository event triggers in
 ## What it does
 
 - **Unified schedules:** Run 5-field timezone-aware `cron` jobs, fixed-minute `interval` jobs, one-shot `once` reminders (auto-disabled after running), and repository `event` jobs from the same job list.
-- **Script jobs:** Execute local commands with zero token usage, configurable timeouts, skip exit codes (default `2`), and empty-output suppression.
-- **Agent jobs:** Launch Paseo agent sessions on schedule or on event, with optional zero-token `preRun` gate scripts, `silentWhenIdle` suppression (reporting only when the agent calls `automation_notify`), and three session modes:
+- **Script jobs:** Execute local commands with zero token usage, configurable timeouts, skip exit codes (default `2`), and empty-output suppression when notifications are enabled.
+- **Agent jobs:** Launch Paseo agent sessions on schedule or on event, with optional zero-token `preRun` gate scripts, `silentWhenIdle` suppression when notifications are enabled (reporting only when the agent calls `automation_notify`), and three session modes:
   - `fresh` — new background session per run
   - `reuse_own` — persistent job-owned session reused across runs
   - `existing_agent` — continue an existing interactive Paseo session
 - **Repository event triggers:** Poll GitHub, Gitea, and GitLab (including self-hosted instances) for issues, pull/merge requests, CI runs, and releases, filtered by state, labels, branches, CI conclusions, bot authors, drafts, and comments.
-- **Workspace & AI tools:** Provides Today, Upcoming, All, and History views with inline editing, exposes `automations_*` tools to interactive agents, and offers one-click takeover as Paseo's default schedule module while keeping native heartbeats intact.
+- **Workspace & AI tools:** Provides Today, Upcoming, All, and History views with all/success/failed filters and inline editing, exposes `automations_*` tools to interactive agents, and offers one-click takeover as Paseo's default schedule module while keeping native heartbeats intact.
 
 ## How it works
 
@@ -31,4 +31,4 @@ All state—jobs, run history, poll cursors, logs, `status-summary.json`, and tr
 - **Daemon uptime:** Jobs only fire while the Paseo daemon is running. Missed runs inside the catch-up window execute once when the daemon resumes; older missed runs are skipped.
 - **Credentials:** Platform API tokens are stored unencrypted with `0o600` file permissions in `$PASEO_HOME/plugin-data/paseo-automations/trigger-credentials.json` and sent only to the configured platform API. Token values are redacted from request URLs in logs.
 - **AI & shell access:** Agent prompts (including matched event titles/metadata) are sent to the job's configured AI provider like any Paseo agent session. Script jobs run local commands under the daemon user's OS permissions.
-- **Notifications:** Run outcomes and agent alerts appear in the History view and sidebar unread badge, and can deliver native Paseo push notifications to desktop, web, and mobile apps (togglable globally in Settings and per job; third-party external notification channels are not included yet).
+- **Notifications:** Run outcomes and agent alerts appear in the History view and sidebar unread badge. Native Paseo push notifications can deliver to desktop, web, and mobile apps and are togglable globally in Settings and per job (`notifyPolicy: "on_result"` when enabled, `"history_only"` when disabled). Turning job notifications off also disables empty-output and silent-when-idle suppression for that job. Third-party external notification channels are not included yet.
