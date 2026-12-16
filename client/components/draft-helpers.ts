@@ -6,11 +6,12 @@ import {
 } from "../../shared/schedule-time";
 import {
   isEventJob,
+  normalizeNotifyPolicy,
   resolveAgentSessionMode,
-  supportsExplicitNotifyPolicy,
   type AgentSessionMode,
   type AutomationJob,
   type AutomationJobDraft,
+  type CanonicalNotifyPolicy,
   type NotifyPolicy,
   type ScheduleRule,
 } from "../../shared/schema";
@@ -69,7 +70,7 @@ export interface EditorFormState extends TriggerScheduleDraftFields {
   preRunInjectOutput: boolean;
   silentWhenIdle: boolean;
   agentTimeoutSec: string;
-  notifyPolicy: NotifyPolicy;
+  notifyPolicy: CanonicalNotifyPolicy;
 }
 
 export type TextFieldKey = {
@@ -81,29 +82,11 @@ export type ScheduleFormFields = Pick<
   "preset" | "hour" | "minute" | "weekday" | "intervalMinutes" | "onceText" | "cronExpr" | "timeZone"
 >;
 
-export function patchModeChange(
-  values: Pick<EditorFormState, "notifyPolicy">,
-  nextMode: "script" | "agent",
-): Partial<EditorFormState> {
-  return {
-    mode: nextMode,
-    ...(nextMode === "script" && values.notifyPolicy === "explicit_only"
-      ? { notifyPolicy: "history_only" }
-      : {}),
-  };
-}
+export const isNotifyEnabled = (policy: NotifyPolicy): boolean =>
+  normalizeNotifyPolicy(policy) === "on_result";
 
-export function patchSessionModeChange(
-  values: Pick<EditorFormState, "silentWhenIdle" | "notifyPolicy">,
-  nextSessionMode: AgentSessionMode,
-): Partial<EditorFormState> {
-  return {
-    agentSessionMode: nextSessionMode,
-    silentWhenIdle: nextSessionMode === "existing_agent" ? false : values.silentWhenIdle,
-    ...(nextSessionMode === "existing_agent" && values.notifyPolicy === "explicit_only"
-      ? { notifyPolicy: "history_only" }
-      : {}),
-  };
+export function toggleNotifyPolicy(current: NotifyPolicy): CanonicalNotifyPolicy {
+  return isNotifyEnabled(current) ? "history_only" : "on_result";
 }
 
 export function getTriggerResourceFlags(resources: readonly TriggerResource[]) {
@@ -251,9 +234,9 @@ export function buildFormState(
     preRunCommand: agent?.preRun?.command ?? "",
     preRunTimeoutSec: msToSecText(agent?.preRun?.timeoutMs ?? 120_000),
     preRunInjectOutput: agent?.preRun?.injectOutput ?? true,
-    silentWhenIdle: agent?.silentWhenIdle ?? false,
+    silentWhenIdle: agent?.silentWhenIdle ?? true,
     agentTimeoutSec: msToSecText(agent?.timeoutMs ?? 600_000),
-    notifyPolicy: job?.notifyPolicy ?? "history_only",
+    notifyPolicy: job ? normalizeNotifyPolicy(job.notifyPolicy) : "on_result",
   };
 }
 
@@ -458,19 +441,6 @@ export function composeValidatedDraft(
   const execResult = buildExecutionFields(values, editingJob, t);
   if (!execResult.ok) return execResult;
 
-  if (
-    values.notifyPolicy === "explicit_only" &&
-    !supportsExplicitNotifyPolicy(values.mode, values.agentSessionMode)
-  ) {
-    return {
-      ok: false,
-      error:
-        values.mode === "script"
-          ? t("editor.error.explicitNotifyScriptUnsupported")
-          : t("editor.error.explicitNotifyExistingAgentUnsupported"),
-    };
-  }
-
   const jobDraft: AutomationJobDraft = {
     id: editingJob?.id,
     name: values.name.trim(),
@@ -479,7 +449,7 @@ export function composeValidatedDraft(
     enabled: editingJob?.enabled ?? true,
     mode: values.mode,
     schedule,
-    notifyPolicy: values.notifyPolicy,
+    notifyPolicy: normalizeNotifyPolicy(values.notifyPolicy),
     notifyChannels: editingJob?.notifyChannels,
     ...execResult.fields,
   };

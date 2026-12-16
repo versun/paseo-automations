@@ -8,7 +8,6 @@ import { formatScheduleHuman, isValidTimeZone } from "../../shared/schedule-time
 import {
   hasPersistentSessionConfigChanged,
   isEventJob,
-  supportsExplicitNotifyPolicy,
   type AutomationJob,
   type NotifyPolicy,
   type PluginSettings,
@@ -21,14 +20,14 @@ import {
   canAllowPastOnce,
   composeValidatedDraft,
   didPersistentSessionReset,
+  isNotifyEnabled,
   parseCommaList,
   parseStrictInt,
-  patchModeChange,
-  patchSessionModeChange,
   resolveDisplayPollMinutes,
   resolveScheduleRule,
   runDraftFlush,
   snapshotDraft,
+  toggleNotifyPolicy,
   validateTriggerConfig,
   type ComposedDraft,
   type EditorFormState,
@@ -41,7 +40,6 @@ import {
   createFormStyles,
   errorMessage,
   formatMinutePreset,
-  getNotifyPolicyLabel,
   TimeZoneSelect,
   ToggleSwitch,
 } from "./primitives";
@@ -84,12 +82,6 @@ const SESSION_MODES = [
   ["fresh", "editor.sessionShort.fresh"],
   ["reuse_own", "editor.sessionShort.reuse_own"],
   ["existing_agent", "editor.sessionShort.existing_agent"],
-] as const;
-const NOTIFY_POLICIES = [
-  ["history_only", "editor.notifyPolicy.history_only"],
-  ["on_error", "editor.notifyPolicy.on_error"],
-  ["on_result", "editor.notifyPolicy.on_result"],
-  ["explicit_only", "editor.notifyPolicy.explicit_only"],
 ] as const;
 
 export interface JobDraftForm {
@@ -465,7 +457,7 @@ export function DraftModeSeg({
             accessibilityRole="button"
             accessibilityState={{ selected: active }}
             disabled={disabled}
-            onPress={() => form.patchValues(patchModeChange(form.values, modeKey))}
+            onPress={() => form.setField("mode", modeKey)}
             style={{
               flexDirection: "row",
               alignItems: "center",
@@ -769,9 +761,14 @@ export function DraftAdvancedPanel({
   const formStyle = createFormStyles(theme);
   const values = form.values;
   const isExistingSession = values.agentSessionMode === "existing_agent";
-  const explicitNotifySupported = supportsExplicitNotifyPolicy(values.mode, values.agentSessionMode);
-  const explicitNotifyLegacyUnsupported =
-    values.notifyPolicy === "explicit_only" && !explicitNotifySupported;
+  const notifyEnabled = isNotifyEnabled(values.notifyPolicy);
+  const notifyWarning = !notifyEnabled
+    ? null
+    : paseoPushState === "unavailable"
+      ? t("editor.notifyHostUnavailableWarning")
+      : paseoPushState === "disabled"
+        ? t("editor.notifyGlobalDisabledWarning")
+        : null;
 
   return (
     <View style={{ gap: 10 }}>
@@ -825,12 +822,12 @@ export function DraftAdvancedPanel({
             theme={theme}
             style={{ minHeight: 50 }}
           />
-          <FieldRow label={t("editor.skipOnEmptyOutput")} theme={theme}>
+          <FieldRow label={t("editor.silentWhenIdle")} theme={theme}>
             <ToggleSwitch
               value={values.skipOnEmptyOutput}
               onToggle={() => form.setField("skipOnEmptyOutput", !values.skipOnEmptyOutput)}
               theme={theme}
-              accessibilityLabel={t("editor.skipOnEmptyOutput")}
+              accessibilityLabel={t("editor.silentWhenIdle")}
             />
           </FieldRow>
         </>
@@ -843,7 +840,7 @@ export function DraftAdvancedPanel({
                   key={modeKey}
                   label={t(labelKey)}
                   active={values.agentSessionMode === modeKey}
-                  onPress={() => form.patchValues(patchSessionModeChange(values, modeKey))}
+                  onPress={() => form.setField("agentSessionMode", modeKey)}
                   theme={theme}
                 />
               ))}
@@ -958,41 +955,17 @@ export function DraftAdvancedPanel({
       <View style={{ height: 1, backgroundColor: theme.colors.border }} />
 
       <View style={{ gap: 6 }}>
-        <FieldRow label={t("editor.notifyPolicyLabel")} theme={theme} wrap gap={8}>
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 5 }}>
-            {NOTIFY_POLICIES.filter(
-              ([policyKey]) =>
-                policyKey !== "explicit_only" ||
-                explicitNotifySupported ||
-                values.notifyPolicy === "explicit_only",
-            ).map(([policyKey, labelKey]) => (
-              <ChipButton
-                key={policyKey}
-                label={t(labelKey)}
-                active={values.notifyPolicy === policyKey}
-                onPress={() => form.setField("notifyPolicy", policyKey)}
-                theme={theme}
-              />
-            ))}
-          </View>
+        <FieldRow label={t("editor.notifyPolicyLabel")} theme={theme}>
+          <ToggleSwitch
+            value={notifyEnabled}
+            onToggle={() => form.setField("notifyPolicy", toggleNotifyPolicy(values.notifyPolicy))}
+            theme={theme}
+            accessibilityLabel={t("editor.notifyPolicyLabel")}
+          />
         </FieldRow>
-        {values.notifyPolicy !== "history_only" ? (
-          <Text
-            style={{
-              color:
-                explicitNotifyLegacyUnsupported || paseoPushState !== "enabled"
-                  ? theme.colors.statusWarning
-                  : theme.colors.foregroundMuted,
-              fontSize: 11,
-            }}
-          >
-            {explicitNotifyLegacyUnsupported
-              ? t("editor.notifyExplicitUnsupportedWarning")
-              : paseoPushState === "unavailable"
-                ? t("editor.notifyHostUnavailableWarning")
-                : paseoPushState === "disabled"
-                  ? t("editor.notifyGlobalDisabledWarning")
-                  : t("editor.notifyPolicyHint")}
+        {notifyWarning ? (
+          <Text style={{ color: theme.colors.statusWarning, fontSize: 11 }}>
+            {notifyWarning}
           </Text>
         ) : null}
       </View>
@@ -1005,19 +978,17 @@ export function AdvancedToggleRow({
   onToggle,
   notifyPolicy,
   paseoPushState = "enabled",
-  notifyPolicyUnsupported = false,
   theme,
 }: {
   open: boolean;
   onToggle: () => void;
   notifyPolicy?: NotifyPolicy;
   paseoPushState?: PaseoPushState;
-  notifyPolicyUnsupported?: boolean;
   theme: PluginTheme;
 }) {
   const { t } = useAppTranslation();
-  const pushActive = Boolean(notifyPolicy && notifyPolicy !== "history_only");
-  const pushWarn = pushActive && (paseoPushState !== "enabled" || notifyPolicyUnsupported);
+  const pushActive = Boolean(notifyPolicy && isNotifyEnabled(notifyPolicy));
+  const pushWarn = pushActive && paseoPushState !== "enabled";
   const pillColor = pushActive
     ? pushWarn
       ? theme.colors.statusWarning
@@ -1063,9 +1034,7 @@ export function AdvancedToggleRow({
         >
           <Icon name={pushActive ? "Bell" : "BellOff"} size={12} color={pillColor} />
           <Text style={{ fontSize: 11, fontWeight: pushActive ? "500" : "400", color: pillColor }}>
-            {pushActive
-              ? t("detail.notify", { policy: getNotifyPolicyLabel(t, notifyPolicy) })
-              : getNotifyPolicyLabel(t, notifyPolicy)}
+            {pushActive ? t("detail.notifyOn") : t("detail.notifyOff")}
           </Text>
         </Pressable>
       ) : null}

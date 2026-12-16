@@ -9,6 +9,7 @@ import {
   TriggerFiltersSchema,
   isEventJob,
   matchesJobQuery,
+  normalizeNotifyPolicy,
   resolveAgentSessionMode,
   type AgentExecution,
   type AutomationJob,
@@ -58,7 +59,7 @@ function validateExecutionSpec(mode: "script" | "agent", script?: ScriptExecutio
     }
     if (agent.silentWhenIdle) {
       throw new Error(
-        "指定已有会话模式（existing_agent）不支持静默门禁（silentWhenIdle）；如需零 token 门禁请使用前置门禁脚本（preRun）。",
+        "指定已有会话模式（existing_agent）不支持无结果静默（silentWhenIdle）；如需零 token 门禁请使用前置门禁脚本（preRun）。",
       );
     }
   }
@@ -96,18 +97,6 @@ export function validateJobDraft(
     }
   }
   validateExecutionSpec(draft.mode, draft.script, draft.agent);
-  if (draft.notifyPolicy === "explicit_only") {
-    if (draft.mode === "script") {
-      throw new Error(
-        "脚本模式不支持「主动通知（explicit_only）」推送策略；该策略仅适用于可调用 automation_notify 的 Agent 任务（fresh / reuse_own 会话模式）。",
-      );
-    }
-    if (draft.mode === "agent" && resolveAgentSessionMode(draft.agent) === "existing_agent") {
-      throw new Error(
-        "指定已有会话模式（existing_agent）不支持「主动通知（explicit_only）」推送策略；该策略仅适用于 fresh 或 reuse_own 会话模式的 Agent 任务。",
-      );
-    }
-  }
 }
 
 export interface ListJobsFilter {
@@ -212,6 +201,7 @@ function normalizeJobDraft(draft: AutomationJobDraft): AutomationJobDraft {
     notes: cleanOpt(draft.notes),
     group: cleanOpt(draft.group),
     schedule,
+    notifyPolicy: normalizeNotifyPolicy(draft.notifyPolicy),
     ...normalizeExecutionSpec(draft.mode, draft.script, draft.agent),
   };
 }
@@ -406,7 +396,12 @@ function buildFlatExecution(
           injectOutput: patch.preRunInjectOutput ?? basePreRun?.injectOutput,
         }
       : undefined,
-    silentWhenIdle: patch.silentWhenIdle ?? prev?.silentWhenIdle,
+    silentWhenIdle:
+      patch.silentWhenIdle !== undefined
+        ? patch.silentWhenIdle
+        : effMode === "existing_agent"
+          ? false
+          : prev?.silentWhenIdle ?? true,
     timeoutMs: patch.timeoutMs ?? prev?.timeoutMs,
     sessionMode: nextSessionMode,
     targetAgentId: nextTargetAgentId,
@@ -555,7 +550,7 @@ export class AutomationService {
       schedule,
       script,
       agent,
-      notifyPolicy: input.notifyPolicy ?? "history_only",
+      notifyPolicy: input.notifyPolicy ?? "on_result",
     });
     return { job, effectiveCwd: resolveWorkingDir(cwd, settings.scriptsDir) };
   }
@@ -855,7 +850,7 @@ export class AutomationService {
       },
       script,
       agent,
-      notifyPolicy: input.notifyPolicy ?? "history_only",
+      notifyPolicy: input.notifyPolicy ?? "on_result",
     });
     return { job, effectiveCwd: resolveWorkingDir(cwd, settings.scriptsDir) };
   }

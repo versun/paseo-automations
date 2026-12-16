@@ -22,7 +22,6 @@ import {
   isEventJob,
   isPaseoNotificationsEnabled,
   resolveAgentSessionMode,
-  supportsExplicitNotifyPolicy,
   type AutomationJob,
   type AutomationRun,
   type PluginSettings,
@@ -445,9 +444,6 @@ export function AutomationDetailPane({
     : isPaseoNotificationsEnabled(settings)
       ? "enabled"
       : "disabled";
-  const notifyPolicyUnsupported =
-    form.values.notifyPolicy === "explicit_only" &&
-    !supportsExplicitNotifyPolicy(form.values.mode, form.values.agentSessionMode);
 
   const collapseButton = (onPress: () => void, a11y: string) => (
     <Pressable
@@ -821,7 +817,6 @@ export function AutomationDetailPane({
               onToggle={() => setShowAdvanced((v) => !v)}
               notifyPolicy={form.values.notifyPolicy}
               paseoPushState={paseoPushState}
-              notifyPolicyUnsupported={notifyPolicyUnsupported}
               theme={theme}
             />
           </View>
@@ -1160,9 +1155,6 @@ export function JobCreationPane({
     : isPaseoNotificationsEnabled(settings)
       ? "enabled"
       : "disabled";
-  const notifyPolicyUnsupported =
-    form.values.notifyPolicy === "explicit_only" &&
-    !supportsExplicitNotifyPolicy(form.values.mode, form.values.agentSessionMode);
 
   return (
     <View
@@ -1241,7 +1233,6 @@ export function JobCreationPane({
               onToggle={() => setShowAdvanced((v) => !v)}
               notifyPolicy={form.values.notifyPolicy}
               paseoPushState={paseoPushState}
-              notifyPolicyUnsupported={notifyPolicyUnsupported}
               theme={theme}
             />
           </View>

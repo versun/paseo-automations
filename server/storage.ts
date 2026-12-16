@@ -19,6 +19,7 @@ import {
   TriggerProviderSchema,
   TriggerResourceSchema,
   hasPersistentSessionConfigChanged,
+  normalizeNotifyPolicy,
   resolveAgentSessionMode,
   type AgentExecution,
   type AutomationJob,
@@ -330,7 +331,13 @@ export class AutomationStorage {
         schema: AutomationJobSchema,
         preserveInvalid: true,
       });
-      let loadedJobs = valid;
+      let needsJobsWrite = false;
+      let loadedJobs = valid.map((job) => {
+        const normalizedPolicy = normalizeNotifyPolicy(job.notifyPolicy);
+        if (normalizedPolicy === job.notifyPolicy) return job;
+        needsJobsWrite = true;
+        return { ...job, notifyPolicy: normalizedPolicy };
+      });
       let loadedInvalid = invalid;
 
       const hasLegacyTriggers = await stat(this.triggersPath).then(
@@ -372,7 +379,7 @@ export class AutomationStorage {
               },
               script: item.script,
               agent: item.agent,
-              notifyPolicy: item.notifyPolicy,
+              notifyPolicy: normalizeNotifyPolicy(item.notifyPolicy),
               notifyChannels: item.notifyChannels,
               persistentAgentId: item.persistentAgentId,
               lastScheduledAt: null,
@@ -402,11 +409,15 @@ export class AutomationStorage {
         if (migratedJobs.length > 0 || newLegacyInvalid.length > 0) {
           loadedJobs = [...loadedJobs, ...migratedJobs];
           loadedInvalid = [...loadedInvalid, ...newLegacyInvalid];
+          needsJobsWrite = true;
+        }
+        if (needsJobsWrite) {
           await this.writeVersionedJson(
             this.jobsPath,
             "jobs",
             loadedInvalid.length > 0 ? [...loadedJobs, ...loadedInvalid] : loadedJobs,
           );
+          needsJobsWrite = false;
         }
         const stillExists = await stat(this.triggersPath).then(
           () => true,
@@ -422,6 +433,14 @@ export class AutomationStorage {
             : migratedBase;
           await rename(this.triggersPath, migratedTarget);
         }
+      }
+
+      if (needsJobsWrite) {
+        await this.writeVersionedJson(
+          this.jobsPath,
+          "jobs",
+          loadedInvalid.length > 0 ? [...loadedJobs, ...loadedInvalid] : loadedJobs,
+        );
       }
 
       this.jobsCache = loadedJobs;
@@ -664,6 +683,7 @@ export class AutomationStorage {
     const job = AutomationJobSchema.parse({
       ...draft,
       id: jobId,
+      notifyPolicy: normalizeNotifyPolicy(draft.notifyPolicy),
       persistentAgentId: resolveNextPersistentAgentId(existing, draft, options?.resetPersistentAgent),
       lastScheduledAt,
       ...(eventState !== undefined ? { eventState } : {}),

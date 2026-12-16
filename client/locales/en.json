@@ -149,7 +149,7 @@
     "agentSection": "Agent Configuration",
     "cwd": "Working dir: {{cwd}}",
     "model": "Model: {{model}}",
-    "silentWhenIdleSuffix": " · Silent gate",
+    "silentWhenIdleSuffix": " · Silent when idle",
     "sessionMode": "Session: {{mode}}",
     "persistentSessionBound": "Bound session: {{agentId}}",
     "persistentSessionPending": "A dedicated persistent session will be created on the next run.",
@@ -160,7 +160,8 @@
     "resetSessionToast": "Persistent session unbound; next run will start a new session",
     "contextOverflowHint": "This persistent session hit its context limit. Reset the session binding to start fresh on the next run.",
     "preRun": "Pre-run gate: {{command}}",
-    "notify": "Push: {{policy}}",
+    "notifyOn": "Notifications on",
+    "notifyOff": "Notifications off",
     "recentRuns": "Recent runs ({{count}})",
     "errorKindSuffix": " · {{kind}}",
     "loadingLog": "Loading log…",
@@ -220,21 +221,12 @@
     "scriptCwdLabel": "Working dir",
     "timeoutSecLabel": "Timeout (s)",
     "skipExitCodesLabel": "Skip codes",
-    "skipOnEmptyOutput": "Skip on empty output",
     "preRunCommandPlaceholder": "Pre-run gate command (optional)",
     "preRunInjectOutput": "Inject output",
     "silentWhenIdle": "Silent when idle",
-    "notifyPolicyLabel": "Paseo push",
-    "notifyPolicy": {
-      "history_only": "Silent",
-      "on_error": "On failure",
-      "on_result": "On output",
-      "explicit_only": "Notify tool"
-    },
-    "notifyPolicyHint": "Pushes to desktop, web, and mobile Paseo apps.",
+    "notifyPolicyLabel": "Notifications",
     "notifyGlobalDisabledWarning": "Paseo push is currently off in Settings → Advanced.",
     "notifyHostUnavailableWarning": "Paseo push notifications are unavailable on this host.",
-    "notifyExplicitUnsupportedWarning": "Notify tool only works for Agent jobs with Fresh or Persistent session mode. Pick another policy to save.",
     "agentCwdPlaceholder": "Working dir (optional)",
     "createJob": "Create",
     "updatedToast": "Automation updated",
@@ -254,9 +246,7 @@
       "scriptRequired": "Please enter a script path or command",
       "promptRequired": "Please enter the Agent prompt",
       "targetAgentIdRequired": "Please enter the target Paseo agent ID",
-      "invalidSkipCode": "Silent skip exit codes contain an invalid integer: {{token}}",
-      "explicitNotifyScriptUnsupported": "Notify tool push policy is not supported in Script mode",
-      "explicitNotifyExistingAgentUnsupported": "Notify tool push policy is not supported for Existing session mode"
+      "invalidSkipCode": "Silent skip exit codes contain an invalid integer: {{token}}"
     }
   },
   "modelPicker": {

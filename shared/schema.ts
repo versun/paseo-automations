@@ -170,13 +170,6 @@ export function resolveAgentSessionMode(
   return agent?.sessionMode ?? "fresh";
 }
 
-export function supportsExplicitNotifyPolicy(
-  mode: "script" | "agent",
-  sessionMode?: AgentSessionMode | null,
-): boolean {
-  return mode === "agent" && (sessionMode ?? "fresh") !== "existing_agent";
-}
-
 /**
  * Returns true when an agent configuration change invalidates a bound `reuse_own`
  * persistent session (working directory, provider/model/thinking, or silent-when-idle
@@ -195,6 +188,13 @@ export function hasPersistentSessionConfigChanged(
   );
 }
 
+export const CanonicalNotifyPolicySchema = z.enum([
+  "history_only",
+  "on_result",
+]);
+
+export type CanonicalNotifyPolicy = z.infer<typeof CanonicalNotifyPolicySchema>;
+
 export const NotifyPolicySchema = z.enum([
   "history_only",
   "on_error",
@@ -203,6 +203,12 @@ export const NotifyPolicySchema = z.enum([
 ]);
 
 export type NotifyPolicy = z.infer<typeof NotifyPolicySchema>;
+
+export function normalizeNotifyPolicy(
+  policy?: NotifyPolicy | null,
+): CanonicalNotifyPolicy {
+  return policy === "history_only" || !policy ? "history_only" : "on_result";
+}
 
 const JobCoreShape = {
   name: z.string().min(1),

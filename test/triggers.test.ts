@@ -3177,7 +3177,7 @@ test("regression: one-way triggers.json -> jobs.json migration preserves trg_* I
     assert.equal(migrated.id, "trg_legacy_1");
     assert.equal(migrated.name, "Legacy Migrated Watcher");
     assert.equal(migrated.notes, "migrated note");
-    assert.equal(migrated.notifyPolicy, "on_error");
+    assert.equal(migrated.notifyPolicy, "on_result");
     assert.equal(migrated.schedule.kind, "event");
     if (migrated.schedule.kind === "event") {
       assert.equal(migrated.schedule.provider, "github");

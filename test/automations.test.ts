@@ -5455,7 +5455,7 @@ test("resolveScriptCommand handles shell operators, formatErrorMessage extracts 
   );
 });
 
-test("explicit_only notification policy does not dispatch or mark failed runs as explicit", async () => {
+test("failed agent runs do not mark explicit=true even if automation_notify was called before error", async () => {
   const dir = await mkdtemp(join(tmpdir(), "paseo-auto-explicit-fail-"));
   try {
     const storage = new AutomationStorage(dir);
@@ -5539,7 +5539,9 @@ test("explicit_only notification policy does not dispatch or mark failed runs as
     const finished = await waitForRunCompletion(storage, job.id, launched.id);
     assert.equal(finished.status, "failed");
     assert.equal(finished.notified, false);
-    assert.equal(sent.length, 0);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0]?.explicit, false);
+    assert.equal(sent[0]?.status, "failed");
 
     await runner.cancelAll();
     await storage.flush();
@@ -7672,29 +7674,27 @@ test("PaseoNotifierChannel enforces policy/channel/global toggle, handles all Pa
   await dispatcher.dispatch({ ...baseEvent, status: "failed", severity: "error" }, { notifyPolicy: "history_only" }, DEFAULT_PLUGIN_SETTINGS);
   assert.equal(sentInputs.length, 0);
 
-  // on_error pushes only on failed
-  await dispatcher.dispatch(baseEvent, { notifyPolicy: "on_error" }, DEFAULT_PLUGIN_SETTINGS);
-  assert.equal(sentInputs.length, 0);
-  await dispatcher.dispatch({ ...baseEvent, status: "failed", severity: "error" }, { notifyPolicy: "on_error" }, DEFAULT_PLUGIN_SETTINGS);
-  assert.equal(sentInputs.length, 1);
-
-  // on_result skips skipped, pushes success & failed
+  // on_result skips skipped, pushes BOTH success & failed
   await dispatcher.dispatch({ ...baseEvent, status: "skipped", severity: "info" }, { notifyPolicy: "on_result" }, DEFAULT_PLUGIN_SETTINGS);
-  assert.equal(sentInputs.length, 1);
+  assert.equal(sentInputs.length, 0);
   await dispatcher.dispatch(baseEvent, { notifyPolicy: "on_result" }, DEFAULT_PLUGIN_SETTINGS);
+  assert.equal(sentInputs.length, 1);
+  await dispatcher.dispatch({ ...baseEvent, status: "failed", severity: "error" }, { notifyPolicy: "on_result" }, DEFAULT_PLUGIN_SETTINGS);
   assert.equal(sentInputs.length, 2);
 
-  // explicit_only pushes only when explicit is true
-  await dispatcher.dispatch(baseEvent, { notifyPolicy: "explicit_only" }, DEFAULT_PLUGIN_SETTINGS);
+  // legacy on_error / explicit_only normalize to on_result in dispatcher as well
+  await dispatcher.dispatch({ ...baseEvent, status: "skipped", severity: "info" }, { notifyPolicy: "on_error" }, DEFAULT_PLUGIN_SETTINGS);
   assert.equal(sentInputs.length, 2);
-  await dispatcher.dispatch({ ...baseEvent, explicit: true }, { notifyPolicy: "explicit_only" }, DEFAULT_PLUGIN_SETTINGS);
+  await dispatcher.dispatch(baseEvent, { notifyPolicy: "on_error" }, DEFAULT_PLUGIN_SETTINGS);
   assert.equal(sentInputs.length, 3);
+  await dispatcher.dispatch(baseEvent, { notifyPolicy: "explicit_only" }, DEFAULT_PLUGIN_SETTINGS);
+  assert.equal(sentInputs.length, 4);
 
   // notifyChannels exclusion respected
   await dispatcher.dispatch(baseEvent, { notifyPolicy: "on_result", notifyChannels: ["other"] }, DEFAULT_PLUGIN_SETTINGS);
-  assert.equal(sentInputs.length, 3);
-  await dispatcher.dispatch(baseEvent, { notifyPolicy: "on_result", notifyChannels: ["paseo"] }, DEFAULT_PLUGIN_SETTINGS);
   assert.equal(sentInputs.length, 4);
+  await dispatcher.dispatch(baseEvent, { notifyPolicy: "on_result", notifyChannels: ["paseo"] }, DEFAULT_PLUGIN_SETTINGS);
+  assert.equal(sentInputs.length, 5);
 
   // sendTest maps all 4 Paseo statuses cleanly
   nextResult = { status: "sent", notificationId: "ntf_test_1" };
@@ -7709,7 +7709,9 @@ test("PaseoNotifierChannel enforces policy/channel/global toggle, handles all Pa
   nextResult = { status: "rate_limited" };
   assert.deepEqual(await paseoChannel.sendTest(), { status: "rate_limited" });
 
-  // End-to-end runner integration: failing script job with on_error dispatches to Paseo
+  // End-to-end runner integration:
+  // - Notifications ON (on_result) pushes both errors and results AND records history
+  // - Notifications OFF (history_only) suppresses push AND still records history
   sentInputs.length = 0;
   nextResult = { status: "sent", notificationId: "ntf_e2e_1" };
   const tempDir = await mkdtemp(join(tmpdir(), "paseo-auto-paseo-notify-"));
@@ -7719,7 +7721,7 @@ test("PaseoNotifierChannel enforces policy/channel/global toggle, handles all Pa
     const connection = new DaemonConnectionManager();
     const agentTools = new AutomationAgentTools();
     const runner = new AutomationRunner(storage, connection, agentTools, dispatcher, () => {});
-    const job = await storage.saveJob({
+    const failJob = await storage.saveJob({
       name: "Mobile Push Script",
       enabled: true,
       mode: "script",
@@ -7730,28 +7732,165 @@ test("PaseoNotifierChannel enforces policy/channel/global toggle, handles all Pa
         skipExitCodes: [2],
         skipOnEmptyOutput: true,
       },
-      notifyPolicy: "on_error",
+      notifyPolicy: "on_result",
     });
 
-    const launched = await runner.launchJob(job, "manual", new Date());
-    const finished = await waitForRunCompletion(storage, job.id, launched.id);
-    assert.equal(finished.status, "failed");
+    const launchedFail = await runner.launchJob(failJob, "manual", new Date());
+    const finishedFail = await waitForRunCompletion(storage, failJob.id, launchedFail.id);
+    assert.equal(finishedFail.status, "failed");
     assert.equal(sentInputs.length, 1);
     assert.equal(sentInputs[0]?.title, "Mobile Push Script 执行失败");
     assert.match(sentInputs[0]?.body ?? "", /disk full/);
-    assert.equal(sentInputs[0]?.key, `job:${job.id}:failed`);
+    assert.equal(sentInputs[0]?.key, `job:${failJob.id}:failed`);
     assert.deepEqual(sentInputs[0]?.open, {
       type: "screen",
       screenId: "main",
-      params: { jobId: job.id, runId: launched.id },
+      params: { jobId: failJob.id, runId: launchedFail.id },
     });
+
+    const okJob = await storage.saveJob({
+      name: "Daily Report Script",
+      enabled: true,
+      mode: "script",
+      schedule: { kind: "interval", minutes: 60 },
+      script: {
+        command: "echo report ready",
+        timeoutMs: 10_000,
+        skipExitCodes: [2],
+        skipOnEmptyOutput: true,
+      },
+      notifyPolicy: "on_result",
+    });
+    const launchedOk = await runner.launchJob(okJob, "manual", new Date());
+    const finishedOk = await waitForRunCompletion(storage, okJob.id, launchedOk.id);
+    assert.equal(finishedOk.status, "success");
+    assert.equal(sentInputs.length, 2);
+    assert.equal(sentInputs[1]?.title, "Daily Report Script");
+    assert.match(sentInputs[1]?.body ?? "", /report ready/);
+
+    const silentJob = await storage.saveJob({
+      name: "Silent History Script",
+      enabled: true,
+      mode: "script",
+      schedule: { kind: "interval", minutes: 60 },
+      script: {
+        command: "echo logged only",
+        timeoutMs: 10_000,
+        skipExitCodes: [2],
+        skipOnEmptyOutput: true,
+      },
+      notifyPolicy: "history_only",
+    });
+    const launchedSilent = await runner.launchJob(silentJob, "manual", new Date());
+    const finishedSilent = await waitForRunCompletion(storage, silentJob.id, launchedSilent.id);
+    assert.equal(finishedSilent.status, "success");
+    assert.equal(sentInputs.length, 2, "history_only must not send Paseo push notifications");
+
+    const history = await storage.queryRuns({ filter: "meaningful", limit: 20 });
+    assert.deepEqual(
+      new Set(history.runs.map((r) => r.id)),
+      new Set([launchedFail.id, launchedOk.id, launchedSilent.id]),
+      "history must record all runs regardless of notification switch",
+    );
   } finally {
     await rm(tempDir, { recursive: true, force: true });
   }
 });
 
-test("validateJobDraft and AutomationService reject notifyPolicy=explicit_only for script and existing_agent modes", async () => {
-  const tempDir = await mkdtemp(join(tmpdir(), "paseo-auto-explicit-guard-"));
+test("storage auto-migrates legacy on_error/explicit_only notifyPolicy to on_result while preserving history_only", async () => {
+  const tempDir = await mkdtemp(join(tmpdir(), "paseo-auto-notify-migrate-"));
+  try {
+    const now = "2026-12-15T12:00:00.000Z";
+    const baseJob = {
+      enabled: true,
+      mode: "script",
+      schedule: { kind: "interval", minutes: 30 },
+      script: { command: "echo hi", timeoutMs: 60_000, skipExitCodes: [2], skipOnEmptyOutput: true },
+      createdAt: now,
+      updatedAt: now,
+    };
+    await writeFile(
+      join(tempDir, "jobs.json"),
+      JSON.stringify(
+        {
+          version: 1,
+          jobs: [
+            { ...baseJob, id: "job_on_error", name: "Legacy On Error", notifyPolicy: "on_error" },
+            {
+              ...baseJob,
+              id: "job_explicit",
+              name: "Legacy Explicit Only",
+              mode: "agent",
+              script: undefined,
+              agent: { prompt: "Check", silentWhenIdle: false, timeoutMs: 60_000, sessionMode: "fresh" },
+              notifyPolicy: "explicit_only",
+            },
+            { ...baseJob, id: "job_history", name: "Silent History", notifyPolicy: "history_only" },
+            { ...baseJob, id: "job_missing", name: "Pre-v1.1 No Policy" },
+            { ...baseJob, id: "job_on_result", name: "Already On Result", notifyPolicy: "on_result" },
+          ],
+        },
+        null,
+        2,
+      ),
+    );
+
+    const storage = new AutomationStorage(tempDir);
+    await storage.init();
+
+    assert.equal((await storage.getJob("job_on_error"))?.notifyPolicy, "on_result");
+    assert.equal((await storage.getJob("job_explicit"))?.notifyPolicy, "on_result");
+    assert.equal((await storage.getJob("job_history"))?.notifyPolicy, "history_only");
+    assert.equal((await storage.getJob("job_missing"))?.notifyPolicy, "history_only");
+    assert.equal((await storage.getJob("job_on_result"))?.notifyPolicy, "on_result");
+
+    // Migrated policies are persisted to disk so subsequent loads see canonical values
+    const persisted = JSON.parse(await readFile(join(tempDir, "jobs.json"), "utf8")) as {
+      jobs: Array<{ id: string; notifyPolicy: string }>;
+    };
+    const byId = new Map(persisted.jobs.map((j) => [j.id, j.notifyPolicy]));
+    assert.equal(byId.get("job_on_error"), "on_result");
+    assert.equal(byId.get("job_explicit"), "on_result");
+    assert.equal(byId.get("job_history"), "history_only");
+    assert.equal(byId.get("job_missing"), "history_only");
+    assert.equal(byId.get("job_on_result"), "on_result");
+
+    // Reloading on a fresh AutomationStorage instance is idempotent
+    const reloaded = new AutomationStorage(tempDir);
+    await reloaded.init();
+    assert.equal((await reloaded.getJob("job_on_error"))?.notifyPolicy, "on_result");
+    assert.equal((await reloaded.getJob("job_history"))?.notifyPolicy, "history_only");
+
+    // Saving a legacy draft through AutomationService normalizes to on_result
+    const connection = new DaemonConnectionManager();
+    const agentTools = new AutomationAgentTools();
+    const notifier = new DefaultNotificationDispatcher();
+    const runner = new AutomationRunner(reloaded, connection, agentTools, notifier, () => {});
+    const scheduler = new AutomationScheduler(reloaded, runner);
+    const service = new AutomationService({
+      storage: reloaded,
+      runner,
+      scheduler,
+      connection,
+      notifier,
+      notifySubscribers: () => {},
+    });
+    const saved = await service.saveJob({
+      name: "Legacy Draft Save",
+      enabled: true,
+      mode: "script",
+      schedule: { kind: "interval", minutes: 30 },
+      script: { command: "echo hi", timeoutMs: 60_000, skipExitCodes: [2], skipOnEmptyOutput: true },
+      notifyPolicy: "explicit_only",
+    });
+    assert.equal(saved.notifyPolicy, "on_result");
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("flat create/update defaults enable notifications and silent-when-idle while auto-disabling silentWhenIdle on existing_agent switch", async () => {
+  const tempDir = await mkdtemp(join(tmpdir(), "paseo-auto-create-defaults-"));
   try {
     const storage = new AutomationStorage(tempDir);
     await storage.init();
@@ -7759,7 +7898,7 @@ test("validateJobDraft and AutomationService reject notifyPolicy=explicit_only f
     const agentTools = new AutomationAgentTools();
     const notifier = new DefaultNotificationDispatcher();
     const runner = new AutomationRunner(storage, connection, agentTools, notifier, () => {});
-    const scheduler = new AutomationScheduler(storage, runner);
+    const scheduler = new AutomationScheduler(storage, runner, () => {});
     const service = new AutomationService({
       storage,
       runner,
@@ -7769,138 +7908,115 @@ test("validateJobDraft and AutomationService reject notifyPolicy=explicit_only f
       notifySubscribers: () => {},
     });
 
-    // 1. saveJob rejects script + explicit_only
-    await assert.rejects(
-      () =>
-        service.saveJob({
-          name: "Script Explicit",
-          enabled: true,
-          mode: "script",
-          schedule: { kind: "interval", minutes: 30 },
-          script: {
-            command: "echo hi",
-            timeoutMs: 60_000,
-            skipExitCodes: [2],
-            skipOnEmptyOutput: true,
-          },
-          notifyPolicy: "explicit_only",
-        }),
-      /脚本模式不支持.*explicit_only/,
-    );
-
-    // 2. saveJob rejects agent(existing_agent) + explicit_only
-    await assert.rejects(
-      () =>
-        service.saveJob({
-          name: "Existing Agent Explicit",
-          enabled: true,
-          mode: "agent",
-          schedule: { kind: "interval", minutes: 30 },
-          agent: {
-            prompt: "Check status",
-            silentWhenIdle: false,
-            timeoutMs: 60_000,
-            sessionMode: "existing_agent",
-            targetAgentId: "agent_123",
-          },
-          notifyPolicy: "explicit_only",
-        }),
-      /existing_agent.*explicit_only/,
-    );
-
-    // 3. saveJob allows agent(fresh) and agent(reuse_own) with explicit_only
-    const freshAgent = await service.saveJob({
-      name: "Fresh Agent Explicit",
-      enabled: true,
-      mode: "agent",
-      schedule: { kind: "interval", minutes: 30 },
-      agent: {
-        prompt: "Check status",
-        silentWhenIdle: false,
-        timeoutMs: 60_000,
-        sessionMode: "fresh",
-      },
-      notifyPolicy: "explicit_only",
+    const scriptRes = await service.createJobFromFlat({
+      name: "Default Script",
+      mode: "script",
+      scheduleKind: "interval",
+      intervalMinutes: 60,
+      command: "echo ok",
     });
-    assert.equal(freshAgent.notifyPolicy, "explicit_only");
+    assert.equal(scriptRes.job.script?.skipOnEmptyOutput, true);
+    assert.equal(scriptRes.job.notifyPolicy, "on_result");
 
-    const reuseOwnAgent = await service.saveJob({
-      name: "Reuse Own Explicit",
-      enabled: true,
+    const agentRes = await service.createJobFromFlat({
+      name: "Default Agent",
       mode: "agent",
-      schedule: { kind: "interval", minutes: 30 },
-      agent: {
-        prompt: "Check status",
-        silentWhenIdle: false,
-        timeoutMs: 60_000,
-        sessionMode: "reuse_own",
-      },
-      notifyPolicy: "explicit_only",
+      scheduleKind: "interval",
+      intervalMinutes: 60,
+      prompt: "Check alerts",
     });
-    assert.equal(reuseOwnAgent.notifyPolicy, "explicit_only");
+    assert.equal(agentRes.job.agent?.silentWhenIdle, true);
+    assert.equal(agentRes.job.notifyPolicy, "on_result");
 
-    // 4. Flat create rejects script + explicit_only and existing_agent + explicit_only
-    await assert.rejects(
-      () =>
-        service.createJobFromFlat({
-          name: "Flat Script Explicit",
-          mode: "script",
-          scheduleKind: "interval",
-          intervalMinutes: 15,
-          command: "echo hi",
-          notifyPolicy: "explicit_only",
-        }),
-      /脚本模式不支持.*explicit_only/,
-    );
-    await assert.rejects(
-      () =>
-        service.createJobFromFlat({
-          name: "Flat Existing Explicit",
-          mode: "agent",
-          scheduleKind: "interval",
-          intervalMinutes: 15,
-          prompt: "Check status",
-          sessionMode: "existing_agent",
-          targetAgentId: "agent_123",
-          notifyPolicy: "explicit_only",
-        }),
-      /existing_agent.*explicit_only/,
-    );
-
-    // 5. Flat update rejects switching an explicit_only agent job to script or existing_agent without changing notifyPolicy
-    await assert.rejects(
-      () =>
-        service.updateJobFromFlat(freshAgent.id, {
-          mode: "script",
-          command: "echo hi",
-        }),
-      /脚本模式不支持.*explicit_only/,
-    );
-    await assert.rejects(
-      () =>
-        service.updateJobFromFlat(freshAgent.id, {
-          sessionMode: "existing_agent",
-          targetAgentId: "agent_123",
-        }),
-      /existing_agent.*explicit_only/,
-    );
-
-    // 6. Flat update succeeds when simultaneously updating notifyPolicy to a supported value
-    const switchedToExisting = await service.updateJobFromFlat(freshAgent.id, {
+    const existingRes = await service.createJobFromFlat({
+      name: "Default Existing Agent",
+      mode: "agent",
+      scheduleKind: "interval",
+      intervalMinutes: 60,
+      prompt: "Check thread",
       sessionMode: "existing_agent",
       targetAgentId: "agent_123",
-      notifyPolicy: "on_error",
     });
-    assert.equal(switchedToExisting.job.notifyPolicy, "on_error");
-    assert.equal(switchedToExisting.job.agent?.sessionMode, "existing_agent");
+    assert.equal(existingRes.job.agent?.silentWhenIdle, false);
+    assert.equal(existingRes.job.notifyPolicy, "on_result");
 
-    const switchedToScript = await service.updateJobFromFlat(reuseOwnAgent.id, {
-      mode: "script",
-      command: "echo hi",
-      notifyPolicy: "history_only",
+    // Switching a default agent job (silentWhenIdle=true) to existing_agent without explicit silentWhenIdle succeeds and disables it
+    const switchedToExisting = await service.updateJobFromFlat(agentRes.job.id, {
+      sessionMode: "existing_agent",
+      targetAgentId: "agent_456",
     });
-    assert.equal(switchedToScript.job.mode, "script");
-    assert.equal(switchedToScript.job.notifyPolicy, "history_only");
+    assert.equal(switchedToExisting.job.agent?.sessionMode, "existing_agent");
+    assert.equal(switchedToExisting.job.agent?.silentWhenIdle, false);
+
+    // Explicitly passing silentWhenIdle=true with existing_agent still rejects
+    await assert.rejects(
+      () =>
+        service.updateJobFromFlat(agentRes.job.id, {
+          sessionMode: "existing_agent",
+          targetAgentId: "agent_456",
+          silentWhenIdle: true,
+        }),
+      /existing_agent.*silentWhenIdle/,
+    );
+
+    // Updating a fresh agent job with explicit silentWhenIdle=false preserves the saved value
+    const explicitFalseAgent = await service.createJobFromFlat({
+      name: "Non-silent Agent",
+      mode: "agent",
+      scheduleKind: "interval",
+      intervalMinutes: 60,
+      prompt: "Always report",
+      silentWhenIdle: false,
+    });
+    const updatedNonSilent = await service.updateJobFromFlat(explicitFalseAgent.job.id, {
+      notes: "Keep non-silent",
+    });
+    assert.equal(updatedNonSilent.job.agent?.silentWhenIdle, false);
+
+    // Switching script -> agent (fresh) with no prior silentWhenIdle defaults to true
+    const scriptToAgent = await service.updateJobFromFlat(scriptRes.job.id, {
+      mode: "agent",
+      prompt: "Now agent",
+    });
+    assert.equal(scriptToAgent.job.agent?.silentWhenIdle, true);
+
+    // Event-triggered jobs created via createEventJobFromFlat share the same defaults
+    const conn = await storage.saveTriggerConnection({
+      name: "GH Conn",
+      provider: "github",
+      baseUrl: "https://api.github.com",
+      credential: "ghp_test_token_123",
+    });
+    const eventAgent = await service.createEventJobFromFlat({
+      name: "Default Event Agent",
+      mode: "agent",
+      connectionId: conn.id,
+      repository: "acme/repo",
+      resources: ["issues"],
+      prompt: "Triage issue",
+    });
+    assert.equal(eventAgent.job.agent?.silentWhenIdle, true);
+    assert.equal(eventAgent.job.notifyPolicy, "on_result");
+
+    const eventExisting = await service.createEventJobFromFlat({
+      name: "Default Event Existing Agent",
+      mode: "agent",
+      connectionId: conn.id,
+      repository: "acme/repo",
+      resources: ["issues"],
+      prompt: "Post to thread",
+      sessionMode: "existing_agent",
+      targetAgentId: "agent_789",
+    });
+    assert.equal(eventExisting.job.agent?.silentWhenIdle, false);
+    assert.equal(eventExisting.job.notifyPolicy, "on_result");
+
+    const eventSwitched = await service.updateEventJobFromFlat(eventAgent.job.id, {
+      sessionMode: "existing_agent",
+      targetAgentId: "agent_789",
+    });
+    assert.equal(eventSwitched.job.agent?.sessionMode, "existing_agent");
+    assert.equal(eventSwitched.job.agent?.silentWhenIdle, false);
   } finally {
     await rm(tempDir, { recursive: true, force: true });
   }

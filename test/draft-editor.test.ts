@@ -3,13 +3,13 @@ import test from "node:test";
 import {
   buildFormState,
   composeValidatedDraft,
+  isNotifyEnabled,
   parseCommaList,
-  patchModeChange,
-  patchSessionModeChange,
   resolveDisplayPollMinutes,
   resolveScheduleRule,
   runDraftFlush,
   snapshotDraft,
+  toggleNotifyPolicy,
   validateTriggerConfig,
   type EditorFormState,
 } from "../client/components/draft-helpers";
@@ -214,7 +214,7 @@ test("composeValidatedDraft supports live switching existing jobs between cron a
     assert.equal(dailyComposed.draft.id, pausedEventJob.id);
     assert.equal(dailyComposed.draft.group, "triage");
     assert.equal(dailyComposed.draft.enabled, false);
-    assert.equal(dailyComposed.draft.notifyPolicy, "on_error");
+    assert.equal(dailyComposed.draft.notifyPolicy, "on_result");
     assert.equal(dailyComposed.draft.schedule.kind, "cron");
     if (dailyComposed.draft.schedule.kind === "cron") {
       assert.equal(dailyComposed.draft.schedule.expression, "30 8 * * *");
@@ -553,13 +553,47 @@ test("resolveScheduleRule returns { ok: true, rule: null } for trigger preset in
   assert.deepEqual(result, { ok: true, rule: null });
 });
 
-test("draft form tracks and composes notifyPolicy edits cleanly", () => {
+test("new draft defaults enable silent-when-idle and notifications while existing jobs preserve saved values", () => {
+  const newTimeJob = buildFormState(null, "Asia/Shanghai", []);
+  assert.equal(newTimeJob.skipOnEmptyOutput, true);
+  assert.equal(newTimeJob.silentWhenIdle, true);
+  assert.equal(newTimeJob.notifyPolicy, "on_result");
+  assert.equal(isNotifyEnabled(newTimeJob.notifyPolicy), true);
+
+  const newTriggerJob = buildFormState(null, "Asia/Shanghai", [SAMPLE_CONNECTION], "trigger");
+  assert.equal(newTriggerJob.mode, "agent");
+  assert.equal(newTriggerJob.silentWhenIdle, true);
+  assert.equal(newTriggerJob.notifyPolicy, "on_result");
+
+  // Existing jobs preserve explicit false / history_only values and normalize legacy active policies to on_result
+  const existingScript = buildFormState(SAMPLE_JOB, "Asia/Shanghai", []);
+  assert.equal(existingScript.notifyPolicy, "history_only");
+  const existingAgent = buildFormState(SAMPLE_EVENT_JOB, "Asia/Shanghai", [SAMPLE_CONNECTION]);
+  assert.equal(existingAgent.silentWhenIdle, false);
+  assert.equal(existingAgent.notifyPolicy, "on_result");
+  const existingExplicit = buildFormState({ ...SAMPLE_EVENT_JOB, notifyPolicy: "explicit_only" }, "Asia/Shanghai", [SAMPLE_CONNECTION]);
+  assert.equal(existingExplicit.notifyPolicy, "on_result");
+});
+
+test("draft form notification toggle maps off -> history_only and on -> on_result cleanly", () => {
+  assert.equal(isNotifyEnabled("history_only"), false);
+  assert.equal(isNotifyEnabled("on_result"), true);
+  assert.equal(isNotifyEnabled("on_error"), true);
+  assert.equal(isNotifyEnabled("explicit_only"), true);
+
+  assert.equal(toggleNotifyPolicy("history_only"), "on_result");
+  assert.equal(toggleNotifyPolicy("on_result"), "history_only");
+  assert.equal(toggleNotifyPolicy("on_error"), "history_only");
+  assert.equal(toggleNotifyPolicy("explicit_only"), "history_only");
+
   const initial = buildFormState(SAMPLE_JOB, "Asia/Shanghai", []);
   assert.equal(initial.notifyPolicy, "history_only");
+  assert.equal(isNotifyEnabled(initial.notifyPolicy), false);
   const baseline = snapshotDraft(initial);
 
-  const edited: EditorFormState = { ...initial, notifyPolicy: "on_error" };
-  assert.notEqual(snapshotDraft(edited), baseline, "changing notifyPolicy must mark draft dirty");
+  const edited: EditorFormState = { ...initial, notifyPolicy: toggleNotifyPolicy(initial.notifyPolicy) };
+  assert.equal(edited.notifyPolicy, "on_result");
+  assert.notEqual(snapshotDraft(edited), baseline, "toggling notifications on must mark draft dirty");
 
   const composed = composeValidatedDraft(edited, SAMPLE_JOB, {
     connections: [],
@@ -569,99 +603,45 @@ test("draft form tracks and composes notifyPolicy edits cleanly", () => {
   });
   assert.equal(composed.ok, true);
   if (composed.ok) {
-    assert.equal(composed.draft.notifyPolicy, "on_error");
+    assert.equal(composed.draft.notifyPolicy, "on_result");
   }
 
-  const reverted: EditorFormState = { ...edited, notifyPolicy: "history_only" };
-  assert.equal(snapshotDraft(reverted), baseline, "reverting notifyPolicy must clear dirty state");
+  const reverted: EditorFormState = { ...edited, notifyPolicy: toggleNotifyPolicy(edited.notifyPolicy) };
+  assert.equal(reverted.notifyPolicy, "history_only");
+  assert.equal(snapshotDraft(reverted), baseline, "toggling notifications back off must clear dirty state");
 });
 
-test("draft helpers guard explicit_only notifyPolicy across mode/sessionMode switches and validation", () => {
-  // 1. patchModeChange resets explicit_only when switching to script, leaves other policies alone
-  assert.deepEqual(patchModeChange({ notifyPolicy: "explicit_only" }, "script"), {
-    mode: "script",
-    notifyPolicy: "history_only",
-  });
-  assert.deepEqual(patchModeChange({ notifyPolicy: "on_error" }, "script"), {
-    mode: "script",
-  });
-  assert.deepEqual(patchModeChange({ notifyPolicy: "explicit_only" }, "agent"), {
-    mode: "agent",
-  });
+test("switching session mode to existing_agent and back preserves silentWhenIdle while saving false for existing_agent", () => {
+  // 1. New agent draft keeps default silentWhenIdle=true after previewing existing_agent and returning to fresh
+  const newAgent = buildFormState(null, "Asia/Shanghai", [SAMPLE_CONNECTION], "trigger");
+  assert.equal(newAgent.silentWhenIdle, true);
+  const previewExisting: EditorFormState = { ...newAgent, agentSessionMode: "existing_agent", agentTargetAgentId: "agent_target_1" };
+  assert.equal(previewExisting.silentWhenIdle, true, "previewing existing_agent must not overwrite silentWhenIdle in form state");
+  const backToFresh: EditorFormState = { ...previewExisting, agentSessionMode: "fresh" };
+  assert.equal(backToFresh.silentWhenIdle, true);
 
-  // 2. patchSessionModeChange resets silentWhenIdle and explicit_only when switching to existing_agent
-  assert.deepEqual(
-    patchSessionModeChange({ silentWhenIdle: true, notifyPolicy: "explicit_only" }, "existing_agent"),
-    {
-      agentSessionMode: "existing_agent",
-      silentWhenIdle: false,
-      notifyPolicy: "history_only",
-    },
+  // 2. Composing while in existing_agent coerces silentWhenIdle to false on save
+  const composedExisting = composeValidatedDraft(
+    { ...previewExisting, name: "Continue Thread", triggerRepository: "owner/repo", agentPrompt: "Check thread" },
+    null,
+    { connections: [SAMPLE_CONNECTION], defaultTimeZone: "Asia/Shanghai", t: fakeT, locale: "en" },
   );
-  assert.deepEqual(
-    patchSessionModeChange({ silentWhenIdle: true, notifyPolicy: "on_result" }, "existing_agent"),
-    {
-      agentSessionMode: "existing_agent",
-      silentWhenIdle: false,
-    },
-  );
-  assert.deepEqual(
-    patchSessionModeChange({ silentWhenIdle: true, notifyPolicy: "explicit_only" }, "reuse_own"),
-    {
-      agentSessionMode: "reuse_own",
-      silentWhenIdle: true,
-    },
-  );
+  assert.equal(composedExisting.ok, true);
+  if (composedExisting.ok) {
+    assert.equal(composedExisting.draft.agent?.sessionMode, "existing_agent");
+    assert.equal(composedExisting.draft.agent?.silentWhenIdle, false);
+  }
 
-  // 3. composeValidatedDraft rejects script + explicit_only and existing_agent + explicit_only
-  const scriptExplicit: EditorFormState = {
-    ...buildFormState(SAMPLE_JOB, "Asia/Shanghai", []),
-    notifyPolicy: "explicit_only",
+  // 3. Existing reuse_own job with silentWhenIdle=true returning from existing_agent clears dirty state
+  const reuseJob: AutomationJob = {
+    ...SAMPLE_EVENT_JOB,
+    agent: { ...SAMPLE_EVENT_JOB.agent!, sessionMode: "reuse_own", silentWhenIdle: true },
+    notifyPolicy: "on_result",
   };
-  const scriptRes = composeValidatedDraft(scriptExplicit, SAMPLE_JOB, {
-    connections: [],
-    defaultTimeZone: "Asia/Shanghai",
-    t: fakeT,
-    locale: "en",
-  });
-  assert.equal(scriptRes.ok, false);
-  if (!scriptRes.ok) {
-    assert.equal(scriptRes.error, "editor.error.explicitNotifyScriptUnsupported");
-  }
-
-  const existingAgentExplicit: EditorFormState = {
-    ...buildFormState(SAMPLE_EVENT_JOB, "Asia/Shanghai", [SAMPLE_CONNECTION]),
-    agentSessionMode: "existing_agent",
-    agentTargetAgentId: "agent_target_1",
-    notifyPolicy: "explicit_only",
-  };
-  const existingRes = composeValidatedDraft(existingAgentExplicit, SAMPLE_EVENT_JOB, {
-    connections: [SAMPLE_CONNECTION],
-    defaultTimeZone: "Asia/Shanghai",
-    t: fakeT,
-    locale: "en",
-  });
-  assert.equal(existingRes.ok, false);
-  if (!existingRes.ok) {
-    assert.equal(existingRes.error, "editor.error.explicitNotifyExistingAgentUnsupported");
-  }
-
-  // 4. composeValidatedDraft allows agent(fresh / reuse_own) + explicit_only
-  for (const sessionMode of ["fresh", "reuse_own"] as const) {
-    const validAgentExplicit: EditorFormState = {
-      ...buildFormState(SAMPLE_EVENT_JOB, "Asia/Shanghai", [SAMPLE_CONNECTION]),
-      agentSessionMode: sessionMode,
-      notifyPolicy: "explicit_only",
-    };
-    const okRes = composeValidatedDraft(validAgentExplicit, SAMPLE_EVENT_JOB, {
-      connections: [SAMPLE_CONNECTION],
-      defaultTimeZone: "Asia/Shanghai",
-      t: fakeT,
-      locale: "en",
-    });
-    assert.equal(okRes.ok, true);
-    if (okRes.ok) {
-      assert.equal(okRes.draft.notifyPolicy, "explicit_only");
-    }
-  }
+  const initial = buildFormState(reuseJob, "Asia/Shanghai", [SAMPLE_CONNECTION]);
+  const baseline = snapshotDraft(initial);
+  const visitedExisting: EditorFormState = { ...initial, agentSessionMode: "existing_agent" };
+  const returnedReuse: EditorFormState = { ...visitedExisting, agentSessionMode: "reuse_own" };
+  assert.equal(returnedReuse.silentWhenIdle, true);
+  assert.equal(snapshotDraft(returnedReuse), baseline, "returning to reuse_own must not leave draft dirty");
 });

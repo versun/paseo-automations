@@ -1312,7 +1312,7 @@ export class AutomationRunner {
         resultText,
         error: null,
         errorKind: null,
-        notified: job.notifyPolicy === "explicit_only" ? notifications.length > 0 : Boolean(resultText),
+        notified: Boolean(resultText),
         readAt: endedAt,
       });
     } finally {

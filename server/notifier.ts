@@ -9,6 +9,7 @@ import {
   HISTORY_NOTIFIER_CHANNEL_ID,
   PASEO_NOTIFIER_CHANNEL_ID,
   isPaseoNotificationsEnabled,
+  normalizeNotifyPolicy,
   type AutomationJob,
   type NotifierChannelInfo,
   type PluginSettings,
@@ -273,10 +274,8 @@ export class DefaultNotificationDispatcher implements NotificationDispatcher {
       if (!channel.isEnabled(settings)) continue;
       if (channel.id !== HISTORY_NOTIFIER_CHANNEL_ID) {
         if (job.notifyChannels?.length && !job.notifyChannels.includes(channel.id)) continue;
-        if (job.notifyPolicy === "history_only") continue;
-        if (job.notifyPolicy === "on_error" && event.status !== "failed") continue;
-        if (job.notifyPolicy === "on_result" && event.status === "skipped") continue;
-        if (job.notifyPolicy === "explicit_only" && !event.explicit) continue;
+        if (normalizeNotifyPolicy(job.notifyPolicy) === "history_only") continue;
+        if (event.status === "skipped") continue;
       }
       if (!channel.shouldSend(event, job)) continue;
 

@@ -148,7 +148,7 @@
     "agentSection": "Agent 配置",
     "cwd": "目录：{{cwd}}",
     "model": "模型：{{model}}",
-    "silentWhenIdleSuffix": " · 静默门禁",
+    "silentWhenIdleSuffix": " · 无结果静默",
     "sessionMode": "会话模式：{{mode}}",
     "persistentSessionBound": "绑定会话：{{agentId}}",
     "persistentSessionPending": "下次运行时将自动创建专属持久会话。",
@@ -159,7 +159,8 @@
     "resetSessionToast": "已解除持久会话绑定，下次运行将创建新会话",
     "contextOverflowHint": "该持久会话已触发上下文上限。可重置会话绑定，使下次运行开启全新的上下文。",
     "preRun": "前置门禁：{{command}}",
-    "notify": "推送：{{policy}}",
+    "notifyOn": "通知已开",
+    "notifyOff": "通知已关",
     "recentRuns": "最近运行（{{count}}）",
     "errorKindSuffix": " · {{kind}}",
     "loadingLog": "加载日志…",
@@ -219,21 +220,12 @@
     "scriptCwdLabel": "工作目录",
     "timeoutSecLabel": "超时(秒)",
     "skipExitCodesLabel": "跳过码",
-    "skipOnEmptyOutput": "空输出静默跳过",
     "preRunCommandPlaceholder": "前置门禁脚本（可选）",
     "preRunInjectOutput": "注入输出",
     "silentWhenIdle": "无结果静默",
-    "notifyPolicyLabel": "Paseo 推送",
-    "notifyPolicy": {
-      "history_only": "仅历史",
-      "on_error": "失败时",
-      "on_result": "有结果",
-      "explicit_only": "主动通知"
-    },
-    "notifyPolicyHint": "推送至桌面端、网页端和手机端 Paseo。",
+    "notifyPolicyLabel": "通知",
     "notifyGlobalDisabledWarning": "当前已在「设置 → 高级」中关闭 Paseo 推送。",
     "notifyHostUnavailableWarning": "当前宿主机暂不支持 Paseo 推送通知。",
-    "notifyExplicitUnsupportedWarning": "「主动通知」仅适用于新建或持久会话模式的 Agent 任务，请切换其他推送策略后再保存。",
     "agentCwdPlaceholder": "工作目录（可选）",
     "createJob": "创建",
     "updatedToast": "任务已更新",
@@ -253,9 +245,7 @@
       "scriptRequired": "请输入要执行的脚本或命令",
       "promptRequired": "请输入 Agent 的 Prompt 指令",
       "targetAgentIdRequired": "请填写目标会话 ID",
-      "invalidSkipCode": "静默跳过退出码包含非法整数：{{token}}",
-      "explicitNotifyScriptUnsupported": "脚本模式不支持「主动通知」推送策略",
-      "explicitNotifyExistingAgentUnsupported": "指定已有会话模式不支持「主动通知」推送策略"
+      "invalidSkipCode": "静默跳过退出码包含非法整数：{{token}}"
     }
   },
   "modelPicker": {

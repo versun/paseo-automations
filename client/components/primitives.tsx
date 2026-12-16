@@ -34,7 +34,6 @@ import type {
   AgentSessionMode,
   AutomationJob,
   AutomationRun,
-  NotifyPolicy,
   RunErrorKind,
   RunStatus,
   RunTrigger,
@@ -49,7 +48,6 @@ export const getStatusLabel = (t: AppTranslate, status: RunStatus) => t(`status.
 export const getTriggerLabel = (t: AppTranslate, trigger: RunTrigger) => t(`trigger.${trigger}`);
 export const getErrorKindLabel = (t: AppTranslate, kind: RunErrorKind) => t(`errorKind.${kind}`);
 export const getSessionModeLabel = (t: AppTranslate, mode: AgentSessionMode) => t(`sessionMode.${mode}`);
-export const getNotifyPolicyLabel = (t: AppTranslate, policy: NotifyPolicy) => t(`editor.notifyPolicy.${policy}`);
 export const errorMessage = formatErrorMessage;
 export const formatMinutePreset = (minutes: number) =>
   minutes >= 60 && minutes % 60 === 0 ? `${minutes / 60}h` : `${minutes}m`;
