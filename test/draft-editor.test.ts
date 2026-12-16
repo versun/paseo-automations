@@ -645,3 +645,88 @@ test("switching session mode to existing_agent and back preserves silentWhenIdle
   assert.equal(returnedReuse.silentWhenIdle, true);
   assert.equal(snapshotDraft(returnedReuse), baseline, "returning to reuse_own must not leave draft dirty");
 });
+
+test("turning notifications off coerces silent-when-idle on save, remembers in-session toggle, and keeps dirty state clean", () => {
+  // 1. Script draft: turning notifications off coerces skipOnEmptyOutput=false on save, while toggling back on restores true
+  const newScript = buildFormState(null, "Asia/Shanghai", []);
+  const scriptNotifyOff: EditorFormState = {
+    ...newScript,
+    name: "Quiet Script",
+    scriptCommand: "echo hi",
+    notifyPolicy: toggleNotifyPolicy(newScript.notifyPolicy),
+  };
+  assert.equal(scriptNotifyOff.notifyPolicy, "history_only");
+  assert.equal(scriptNotifyOff.skipOnEmptyOutput, true, "form state remembers skipOnEmptyOutput across in-session toggles");
+  const composedScriptOff = composeValidatedDraft(scriptNotifyOff, null, {
+    connections: [],
+    defaultTimeZone: "Asia/Shanghai",
+    t: fakeT,
+    locale: "en",
+  });
+  assert.equal(composedScriptOff.ok, true);
+  if (composedScriptOff.ok) {
+    assert.equal(composedScriptOff.draft.notifyPolicy, "history_only");
+    assert.equal(composedScriptOff.draft.script?.skipOnEmptyOutput, false);
+  }
+  const scriptNotifyBackOn: EditorFormState = {
+    ...scriptNotifyOff,
+    notifyPolicy: toggleNotifyPolicy(scriptNotifyOff.notifyPolicy),
+  };
+  const composedScriptOn = composeValidatedDraft(scriptNotifyBackOn, null, {
+    connections: [],
+    defaultTimeZone: "Asia/Shanghai",
+    t: fakeT,
+    locale: "en",
+  });
+  assert.equal(composedScriptOn.ok, true);
+  if (composedScriptOn.ok) {
+    assert.equal(composedScriptOn.draft.notifyPolicy, "on_result");
+    assert.equal(composedScriptOn.draft.script?.skipOnEmptyOutput, true);
+  }
+
+  // 2. Agent draft: turning notifications off coerces silentWhenIdle=false on save
+  const newAgent = buildFormState(null, "Asia/Shanghai", [SAMPLE_CONNECTION], "trigger");
+  const agentNotifyOff: EditorFormState = {
+    ...newAgent,
+    name: "Quiet Agent",
+    triggerRepository: "owner/repo",
+    agentPrompt: "Check",
+    notifyPolicy: "history_only",
+  };
+  const composedAgentOff = composeValidatedDraft(agentNotifyOff, null, {
+    connections: [SAMPLE_CONNECTION],
+    defaultTimeZone: "Asia/Shanghai",
+    t: fakeT,
+    locale: "en",
+  });
+  assert.equal(composedAgentOff.ok, true);
+  if (composedAgentOff.ok) {
+    assert.equal(composedAgentOff.draft.notifyPolicy, "history_only");
+    assert.equal(composedAgentOff.draft.agent?.silentWhenIdle, false);
+  }
+
+  // 3. Existing history_only job with stored silentWhenIdle=false defaults silentWhenIdle=true when notifications turn on,
+  //    and toggling on -> changing silent -> toggling back off clears dirty state
+  const historyAgentJob: AutomationJob = {
+    ...SAMPLE_EVENT_JOB,
+    agent: { ...SAMPLE_EVENT_JOB.agent!, silentWhenIdle: false },
+    notifyPolicy: "history_only",
+  };
+  const initial = buildFormState(historyAgentJob, "Asia/Shanghai", [SAMPLE_CONNECTION]);
+  assert.equal(initial.notifyPolicy, "history_only");
+  assert.equal(initial.silentWhenIdle, true, "re-enabling notifications on a history_only job defaults silentWhenIdle to true");
+  const baseline = snapshotDraft(initial);
+
+  const turnedOnAndUnsilenced: EditorFormState = {
+    ...initial,
+    notifyPolicy: "on_result",
+    silentWhenIdle: false,
+  };
+  assert.notEqual(snapshotDraft(turnedOnAndUnsilenced), baseline);
+
+  const turnedBackOff: EditorFormState = {
+    ...turnedOnAndUnsilenced,
+    notifyPolicy: "history_only",
+  };
+  assert.equal(snapshotDraft(turnedBackOff), baseline, "returning to history_only must not leave draft dirty");
+});

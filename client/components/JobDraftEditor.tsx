@@ -8,6 +8,7 @@ import { formatScheduleHuman, isValidTimeZone } from "../../shared/schedule-time
 import {
   hasPersistentSessionConfigChanged,
   isEventJob,
+  resolveEffectiveSilentWhenIdle,
   type AutomationJob,
   type NotifyPolicy,
   type PluginSettings,
@@ -360,17 +361,26 @@ export function useJobDraftForm({
     });
   };
 
+  const effectiveSilentWhenIdle =
+    isNotifyEnabled(values.notifyPolicy) && values.agentSessionMode !== "existing_agent"
+      ? values.silentWhenIdle
+      : false;
   const willResetPersistentSession = Boolean(
     entityRef.current?.persistentAgentId &&
       values.mode === "agent" &&
       values.agentSessionMode === "reuse_own" &&
-      hasPersistentSessionConfigChanged(entityRef.current.agent, {
-        cwd: values.agentCwd,
-        provider: values.agentProvider,
-        model: values.agentModel,
-        thinking: values.agentThinking,
-        silentWhenIdle: values.silentWhenIdle,
-      }),
+      hasPersistentSessionConfigChanged(
+        entityRef.current.agent
+          ? { ...entityRef.current.agent, silentWhenIdle: resolveEffectiveSilentWhenIdle(entityRef.current) }
+          : entityRef.current.agent,
+        {
+          cwd: values.agentCwd,
+          provider: values.agentProvider,
+          model: values.agentModel,
+          thinking: values.agentThinking,
+          silentWhenIdle: effectiveSilentWhenIdle,
+        },
+      ),
   );
 
   return {
@@ -822,14 +832,6 @@ export function DraftAdvancedPanel({
             theme={theme}
             style={{ minHeight: 50 }}
           />
-          <FieldRow label={t("editor.silentWhenIdle")} theme={theme}>
-            <ToggleSwitch
-              value={values.skipOnEmptyOutput}
-              onToggle={() => form.setField("skipOnEmptyOutput", !values.skipOnEmptyOutput)}
-              theme={theme}
-              accessibilityLabel={t("editor.silentWhenIdle")}
-            />
-          </FieldRow>
         </>
       ) : (
         <>
@@ -933,28 +935,12 @@ export function DraftAdvancedPanel({
               </View>
             ) : null}
           </View>
-
-          <FieldRow label={t("editor.silentWhenIdle")} theme={theme} dimmed={isExistingSession}>
-            <ToggleSwitch
-              value={isExistingSession ? false : values.silentWhenIdle}
-              disabled={isExistingSession}
-              onToggle={() => form.setField("silentWhenIdle", !values.silentWhenIdle)}
-              theme={theme}
-              accessibilityLabel={t("editor.silentWhenIdle")}
-            />
-          </FieldRow>
-
-          {form.willResetPersistentSession ? (
-            <Text style={{ color: theme.colors.statusWarning, fontSize: 11 }}>
-              {t("editor.sessionResetOnSaveWarning")}
-            </Text>
-          ) : null}
         </>
       )}
 
       <View style={{ height: 1, backgroundColor: theme.colors.border }} />
 
-      <View style={{ gap: 6 }}>
+      <View style={{ gap: 8 }}>
         <FieldRow label={t("editor.notifyPolicyLabel")} theme={theme}>
           <ToggleSwitch
             value={notifyEnabled}
@@ -963,9 +949,44 @@ export function DraftAdvancedPanel({
             accessibilityLabel={t("editor.notifyPolicyLabel")}
           />
         </FieldRow>
+        {notifyEnabled ? (
+          <View
+            style={{
+              paddingLeft: 12,
+              borderLeftWidth: 2,
+              borderLeftColor: theme.colors.border,
+            }}
+          >
+            {values.mode === "script" ? (
+              <FieldRow label={t("editor.silentWhenIdle")} theme={theme}>
+                <ToggleSwitch
+                  value={values.skipOnEmptyOutput}
+                  onToggle={() => form.setField("skipOnEmptyOutput", !values.skipOnEmptyOutput)}
+                  theme={theme}
+                  accessibilityLabel={t("editor.silentWhenIdle")}
+                />
+              </FieldRow>
+            ) : (
+              <FieldRow label={t("editor.silentWhenIdle")} theme={theme} dimmed={isExistingSession}>
+                <ToggleSwitch
+                  value={isExistingSession ? false : values.silentWhenIdle}
+                  disabled={isExistingSession}
+                  onToggle={() => form.setField("silentWhenIdle", !values.silentWhenIdle)}
+                  theme={theme}
+                  accessibilityLabel={t("editor.silentWhenIdle")}
+                />
+              </FieldRow>
+            )}
+          </View>
+        ) : null}
         {notifyWarning ? (
           <Text style={{ color: theme.colors.statusWarning, fontSize: 11 }}>
             {notifyWarning}
+          </Text>
+        ) : null}
+        {form.willResetPersistentSession ? (
+          <Text style={{ color: theme.colors.statusWarning, fontSize: 11 }}>
+            {t("editor.sessionResetOnSaveWarning")}
           </Text>
         ) : null}
       </View>

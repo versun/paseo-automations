@@ -8,6 +8,7 @@ import {
   ScriptExecutionSchema,
   TriggerFiltersSchema,
   isEventJob,
+  isNotifyEnabled,
   matchesJobQuery,
   normalizeNotifyPolicy,
   resolveAgentSessionMode,
@@ -136,7 +137,12 @@ const computeNextRunIso = (job: AutomationJob, now: Date) => {
   return getNextRunAt(job.schedule, now, job.lastScheduledAt, job.createdAt)?.toISOString() ?? null;
 };
 
-function normalizeExecutionSpec(mode: "script" | "agent", rawScript?: ScriptExecution, rawAgent?: AgentExecution) {
+function normalizeExecutionSpec(
+  mode: "script" | "agent",
+  rawScript?: ScriptExecution,
+  rawAgent?: AgentExecution,
+  notifyEnabled = true,
+) {
   const script =
     mode === "script" && rawScript
       ? {
@@ -144,11 +150,13 @@ function normalizeExecutionSpec(mode: "script" | "agent", rawScript?: ScriptExec
           command: rawScript.command.trim(),
           args: rawScript.args?.length ? rawScript.args : undefined,
           cwd: cleanOpt(rawScript.cwd),
+          skipOnEmptyOutput: notifyEnabled ? rawScript.skipOnEmptyOutput : false,
         }
       : undefined;
   let agent: AgentExecution | undefined;
   if (mode === "agent" && rawAgent) {
     const normalizedModel = normalizeAgentModelFields(rawAgent.provider, rawAgent.model);
+    const sessionMode = resolveAgentSessionMode(rawAgent);
     agent = {
       ...rawAgent,
       provider: normalizedModel.provider,
@@ -156,7 +164,8 @@ function normalizeExecutionSpec(mode: "script" | "agent", rawScript?: ScriptExec
       thinking: cleanOpt(rawAgent.thinking),
       cwd: cleanOpt(rawAgent.cwd),
       prompt: rawAgent.prompt.trim(),
-      targetAgentId: resolveAgentSessionMode(rawAgent) === "existing_agent" ? cleanOpt(rawAgent.targetAgentId) : undefined,
+      silentWhenIdle: notifyEnabled ? rawAgent.silentWhenIdle : false,
+      targetAgentId: sessionMode === "existing_agent" ? cleanOpt(rawAgent.targetAgentId) : undefined,
       preRun: rawAgent.preRun
         ? { ...rawAgent.preRun, command: rawAgent.preRun.command.trim(), cwd: cleanOpt(rawAgent.preRun.cwd) }
         : undefined,
@@ -196,14 +205,15 @@ function normalizeJobDraft(draft: AutomationJobDraft): AutomationJobDraft {
         : draft.schedule.kind === "event"
           ? normalizeEventSchedule(draft.schedule)
           : draft.schedule;
+  const notifyPolicy = normalizeNotifyPolicy(draft.notifyPolicy);
   return {
     ...draft,
     name: draft.name.trim(),
     notes: cleanOpt(draft.notes),
     group: cleanOpt(draft.group),
     schedule,
-    notifyPolicy: normalizeNotifyPolicy(draft.notifyPolicy),
-    ...normalizeExecutionSpec(draft.mode, draft.script, draft.agent),
+    notifyPolicy,
+    ...normalizeExecutionSpec(draft.mode, draft.script, draft.agent, isNotifyEnabled(notifyPolicy)),
   };
 }
 
@@ -317,11 +327,28 @@ function buildFlatExecution(
   existing?: { script?: ScriptExecution; agent?: AgentExecution },
   fallbackCwd?: string,
   resetLabel?: string,
+  notifyState: { wasEnabled?: boolean; nextEnabled: boolean } = { nextEnabled: true },
 ): { script?: ScriptExecution; agent?: AgentExecution; cwd: string | undefined } {
+  const { wasEnabled, nextEnabled } = notifyState;
+  const reenabledNotify = Boolean(existing && wasEnabled === false && nextEnabled);
   if (mode === "script") {
     const command = (patch.command ?? existing?.script?.command ?? "").trim();
     if (!command) throw new Error("脚本模式必须提供 `command`（命令或脚本路径）。");
+    if (!nextEnabled && patch.skipOnEmptyOutput === true) {
+      throw new Error(
+        existing && patch.notifyPolicy === undefined
+          ? '当前任务已关闭通知（notifyPolicy: "history_only"），不能开启空输出静默（skipOnEmptyOutput）；如需启用请同时传入 notifyPolicy: "on_result"。'
+          : '关闭通知（notifyPolicy: "history_only"）时不支持空输出静默（skipOnEmptyOutput: true）；如需启用请设置 notifyPolicy: "on_result"。',
+      );
+    }
     const cwd = patchOpt(patch.cwd, existing?.script?.cwd);
+    const skipOnEmptyOutput = !nextEnabled
+      ? false
+      : patch.skipOnEmptyOutput !== undefined
+        ? patch.skipOnEmptyOutput
+        : reenabledNotify
+          ? true
+          : existing?.script?.skipOnEmptyOutput;
     return {
       script: ScriptExecutionSchema.parse({
         command,
@@ -329,7 +356,7 @@ function buildFlatExecution(
         cwd,
         timeoutMs: patch.timeoutMs ?? existing?.script?.timeoutMs,
         skipExitCodes: patch.skipExitCodes ?? existing?.script?.skipExitCodes,
-        skipOnEmptyOutput: patch.skipOnEmptyOutput ?? existing?.script?.skipOnEmptyOutput,
+        skipOnEmptyOutput,
       }),
       cwd,
     };
@@ -382,6 +409,21 @@ function buildFlatExecution(
     if (!nextTargetAgentId) throw new Error("会话模式为 existing_agent 时必须提供 `targetAgentId`。");
   }
 
+  if (patch.silentWhenIdle === true) {
+    if (effMode === "existing_agent") {
+      throw new Error(
+        "指定已有会话模式（existing_agent）不支持无结果静默（silentWhenIdle）；如需零 token 门禁请使用前置门禁脚本（preRun）。",
+      );
+    }
+    if (!nextEnabled) {
+      throw new Error(
+        existing && patch.notifyPolicy === undefined
+          ? '当前任务已关闭通知（notifyPolicy: "history_only"），不能开启无结果静默（silentWhenIdle）；如需启用请同时传入 notifyPolicy: "on_result"。'
+          : '关闭通知（notifyPolicy: "history_only"）时不支持无结果静默（silentWhenIdle: true）；如需启用请设置 notifyPolicy: "on_result"。',
+      );
+    }
+  }
+
   const agent = AgentExecutionSchema.parse({
     provider: nextProvider,
     model: nextModel,
@@ -397,12 +439,15 @@ function buildFlatExecution(
           injectOutput: patch.preRunInjectOutput ?? basePreRun?.injectOutput,
         }
       : undefined,
-    silentWhenIdle:
-      patch.silentWhenIdle !== undefined
+    silentWhenIdle: !nextEnabled
+      ? false
+      : patch.silentWhenIdle !== undefined
         ? patch.silentWhenIdle
         : effMode === "existing_agent"
           ? false
-          : prev?.silentWhenIdle ?? true,
+          : reenabledNotify
+            ? true
+            : prev?.silentWhenIdle ?? true,
     timeoutMs: patch.timeoutMs ?? prev?.timeoutMs,
     sessionMode: nextSessionMode,
     targetAgentId: nextTargetAgentId,
@@ -541,7 +586,10 @@ export class AutomationService {
     assertScheduleFieldsMatch(input.scheduleKind, input, false);
     const settings = await this.storage.getSettings();
     const schedule = buildScheduleFromFlat(input, settings.defaultTimeZone);
-    const { script, agent, cwd } = buildFlatExecution(input.mode, input, undefined, options?.callerCwd, "任务");
+    const nextNotifyPolicy = normalizeNotifyPolicy(input.notifyPolicy ?? "on_result");
+    const { script, agent, cwd } = buildFlatExecution(input.mode, input, undefined, options?.callerCwd, "任务", {
+      nextEnabled: isNotifyEnabled(nextNotifyPolicy),
+    });
     const job = await this.saveJob({
       name: input.name,
       notes: input.notes,
@@ -551,7 +599,7 @@ export class AutomationService {
       schedule,
       script,
       agent,
-      notifyPolicy: input.notifyPolicy ?? "on_result",
+      notifyPolicy: nextNotifyPolicy,
     });
     return { job, effectiveCwd: resolveWorkingDir(cwd, settings.scriptsDir) };
   }
@@ -564,7 +612,11 @@ export class AutomationService {
         const nextMode = patch.mode ?? existing.mode;
         assertModeFieldsMatch(nextMode, patch, true);
         const schedule = resolveSchedulePatch(existing.schedule, patch, settings.defaultTimeZone);
-        const { script, agent, cwd } = buildFlatExecution(nextMode, patch, existing, undefined, "任务");
+        const nextNotifyPolicy = normalizeNotifyPolicy(patch.notifyPolicy ?? existing.notifyPolicy);
+        const { script, agent, cwd } = buildFlatExecution(nextMode, patch, existing, undefined, "任务", {
+          wasEnabled: isNotifyEnabled(existing.notifyPolicy),
+          nextEnabled: isNotifyEnabled(nextNotifyPolicy),
+        });
         effectiveCwd = resolveWorkingDir(cwd, settings.scriptsDir);
         const draft = normalizeJobDraft({
           id: existing.id,
@@ -576,7 +628,7 @@ export class AutomationService {
           schedule,
           script,
           agent,
-          notifyPolicy: patch.notifyPolicy ?? existing.notifyPolicy,
+          notifyPolicy: nextNotifyPolicy,
           notifyChannels: existing.notifyChannels,
         });
         validateJobDraft(draft, { existing });
@@ -825,7 +877,10 @@ export class AutomationService {
     const settings = await this.storage.getSettings();
     const conn = await this.storage.getTriggerConnection(input.connectionId);
     if (!conn) throw new Error(`关联的平台连接不存在：${input.connectionId}`);
-    const { script, agent, cwd } = buildFlatExecution(input.mode, input, undefined, options?.callerCwd, "任务");
+    const nextNotifyPolicy = normalizeNotifyPolicy(input.notifyPolicy ?? "on_result");
+    const { script, agent, cwd } = buildFlatExecution(input.mode, input, undefined, options?.callerCwd, "任务", {
+      nextEnabled: isNotifyEnabled(nextNotifyPolicy),
+    });
     const job = await this.saveJob({
       name: input.name,
       notes: input.notes,
@@ -851,7 +906,7 @@ export class AutomationService {
       },
       script,
       agent,
-      notifyPolicy: input.notifyPolicy ?? "on_result",
+      notifyPolicy: nextNotifyPolicy,
     });
     return { job, effectiveCwd: resolveWorkingDir(cwd, settings.scriptsDir) };
   }
@@ -879,7 +934,11 @@ export class AutomationService {
           throw new Error("将该任务切换为事件触发调度时，必须提供 `resources`。");
         }
         const baseFilters = prevEvent?.filters ?? DEFAULT_TRIGGER_FILTERS;
-        const { script, agent, cwd } = buildFlatExecution(nextMode, patch, existing, undefined, "任务");
+        const nextNotifyPolicy = normalizeNotifyPolicy(patch.notifyPolicy ?? existing.notifyPolicy);
+        const { script, agent, cwd } = buildFlatExecution(nextMode, patch, existing, undefined, "任务", {
+          wasEnabled: isNotifyEnabled(existing.notifyPolicy),
+          nextEnabled: isNotifyEnabled(nextNotifyPolicy),
+        });
         effectiveCwd = resolveWorkingDir(cwd, settings.scriptsDir);
         const draft = normalizeJobDraft({
           id: existing.id,
@@ -908,7 +967,7 @@ export class AutomationService {
           },
           script,
           agent,
-          notifyPolicy: patch.notifyPolicy ?? existing.notifyPolicy,
+          notifyPolicy: nextNotifyPolicy,
           notifyChannels: existing.notifyChannels,
         });
         validateJobDraft(draft, { existing });

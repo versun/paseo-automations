@@ -20,6 +20,7 @@ import {
 } from "../../shared/schedule-time";
 import {
   isEventJob,
+  isNotifyEnabled,
   isPaseoNotificationsEnabled,
   resolveAgentSessionMode,
   type AutomationJob,
@@ -744,7 +745,9 @@ export function AutomationDetailPane({
                   {draftSessionMode !== "existing_agent" ? (
                     <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
                       {t("detail.model", { model: draftModelSummary })}
-                      {form.values.silentWhenIdle ? t("detail.silentWhenIdleSuffix") : ""}
+                      {isNotifyEnabled(form.values.notifyPolicy) && form.values.silentWhenIdle
+                        ? t("detail.silentWhenIdleSuffix")
+                        : ""}
                     </Text>
                   ) : null}
                   {draftSessionMode !== "fresh" ? (

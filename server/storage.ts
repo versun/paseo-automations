@@ -19,13 +19,16 @@ import {
   TriggerProviderSchema,
   TriggerResourceSchema,
   hasPersistentSessionConfigChanged,
+  isNotifyEnabled,
   normalizeNotifyPolicy,
   resolveAgentSessionMode,
+  resolveEffectiveSilentWhenIdle,
   type AgentExecution,
   type AutomationJob,
   type AutomationJobDraft,
   type AutomationRun,
   type EventAutomationJob,
+  type NotifyPolicy,
   type PluginSettings,
   type RunFilter,
   type StatusSummary,
@@ -246,13 +249,31 @@ function selectRecentRunsForSnapshot(oldestFirstRuns: readonly AutomationRun[], 
 }
 
 function resolveNextPersistentAgentId(
-  existing: { persistentAgentId?: string | null; agent?: AgentExecution } | null,
-  draft: { mode: "script" | "agent"; agent?: AgentExecution },
+  existing: { persistentAgentId?: string | null; notifyPolicy?: NotifyPolicy; agent?: AgentExecution } | null,
+  draft: { mode: "script" | "agent"; notifyPolicy?: NotifyPolicy; agent?: AgentExecution },
   resetPersistentAgent = false,
 ): string | null {
   if (resetPersistentAgent || !existing?.persistentAgentId) return null;
   if (draft.mode !== "agent" || resolveAgentSessionMode(draft.agent) !== "reuse_own") return null;
-  return hasPersistentSessionConfigChanged(existing.agent, draft.agent) ? null : existing.persistentAgentId;
+  const prevAgent = existing.agent
+    ? {
+        ...existing.agent,
+        silentWhenIdle: resolveEffectiveSilentWhenIdle({
+          notifyPolicy: existing.notifyPolicy ?? "history_only",
+          agent: existing.agent,
+        }),
+      }
+    : existing.agent;
+  const nextAgent = draft.agent
+    ? {
+        ...draft.agent,
+        silentWhenIdle: resolveEffectiveSilentWhenIdle({
+          notifyPolicy: draft.notifyPolicy ?? "history_only",
+          agent: draft.agent,
+        }),
+      }
+    : draft.agent;
+  return hasPersistentSessionConfigChanged(prevAgent, nextAgent) ? null : existing.persistentAgentId;
 }
 
 const invalidEntryKey = (entry: unknown): string => {
@@ -335,9 +356,30 @@ export class AutomationStorage {
       let needsJobsWrite = false;
       let loadedJobs = valid.map((job) => {
         const normalizedPolicy = normalizeNotifyPolicy(job.notifyPolicy);
-        if (normalizedPolicy === job.notifyPolicy) return job;
+        const notifyOn = isNotifyEnabled(normalizedPolicy);
+        const nextScript =
+          job.mode === "script" && job.script && !notifyOn && job.script.skipOnEmptyOutput
+            ? { ...job.script, skipOnEmptyOutput: false }
+            : job.script;
+        const nextAgent =
+          job.mode === "agent" && job.agent && !notifyOn && job.agent.silentWhenIdle
+            ? { ...job.agent, silentWhenIdle: false }
+            : job.agent;
+        const resetPersistent =
+          nextAgent !== job.agent &&
+          resolveAgentSessionMode(job.agent) === "reuse_own" &&
+          Boolean(job.persistentAgentId);
+        if (normalizedPolicy === job.notifyPolicy && nextScript === job.script && nextAgent === job.agent) {
+          return job;
+        }
         needsJobsWrite = true;
-        return { ...job, notifyPolicy: normalizedPolicy };
+        return {
+          ...job,
+          notifyPolicy: normalizedPolicy,
+          script: nextScript,
+          agent: nextAgent,
+          ...(resetPersistent ? { persistentAgentId: null } : {}),
+        };
       });
       let loadedInvalid = invalid;
 
@@ -362,6 +404,16 @@ export class AutomationStorage {
           const hasEventState = Boolean(
             item.initializedAt || item.lastPolledAt || item.lastEventAt || item.lastPollError,
           );
+          const normalizedPolicy = normalizeNotifyPolicy(item.notifyPolicy);
+          const notifyOn = isNotifyEnabled(normalizedPolicy);
+          const migratedScript =
+            item.mode === "script" && item.script && !notifyOn && item.script.skipOnEmptyOutput
+              ? { ...item.script, skipOnEmptyOutput: false }
+              : item.script;
+          const migratedAgent =
+            item.mode === "agent" && item.agent && !notifyOn && item.agent.silentWhenIdle
+              ? { ...item.agent, silentWhenIdle: false }
+              : item.agent;
           migratedJobs.push(
             AutomationJobSchema.parse({
               id: item.id,
@@ -378,11 +430,14 @@ export class AutomationStorage {
                 pollIntervalMinutes: item.pollIntervalMinutes,
                 filters: item.filters,
               },
-              script: item.script,
-              agent: item.agent,
-              notifyPolicy: normalizeNotifyPolicy(item.notifyPolicy),
+              script: migratedScript,
+              agent: migratedAgent,
+              notifyPolicy: normalizedPolicy,
               notifyChannels: item.notifyChannels,
-              persistentAgentId: item.persistentAgentId,
+              persistentAgentId:
+                migratedAgent !== item.agent && resolveAgentSessionMode(item.agent) === "reuse_own"
+                  ? null
+                  : item.persistentAgentId,
               lastScheduledAt: null,
               ...(hasEventState
                 ? {

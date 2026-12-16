@@ -280,7 +280,7 @@ test("script runner covers exit 0 (success), exit 2 (skip), empty output (skip),
     assert.equal(skipFinal.skipReason, "exit_code_2");
     assert.equal(skipFinal.exitCode, 2);
 
-    // 3. exit 0 with whitespace-only output -> silent skip
+    // 3. exit 0 with whitespace-only output -> silent skip (when notifications are enabled)
     const emptyJob = await storage.saveJob({
       name: "Script Empty",
       enabled: true,
@@ -292,7 +292,7 @@ test("script runner covers exit 0 (success), exit 2 (skip), empty output (skip),
         skipExitCodes: [2],
         skipOnEmptyOutput: true,
       },
-      notifyPolicy: "history_only",
+      notifyPolicy: "on_result",
     });
     const emptyLaunch = await scheduler.runJobNow(emptyJob);
     const emptyFinal = await waitForRunCompletion(storage, emptyJob.id, emptyLaunch.id);
@@ -1578,7 +1578,7 @@ test("AutomationAgentTools.install guards history/inactive runs and drives both 
         silentWhenIdle: true,
         timeoutMs: 10_000,
       },
-      notifyPolicy: "history_only",
+      notifyPolicy: "on_result",
     });
 
     // Branch 1: silentWhenIdle without automation_notify -> skipped (silent_idle)
@@ -6488,7 +6488,7 @@ test("Phase 5B end-to-end: reuse_own continuation, agent_busy skip, archived fal
         timeoutMs: 10_000,
         sessionMode: "reuse_own",
       },
-      notifyPolicy: "history_only",
+      notifyPolicy: "on_result",
     });
 
     // First run: creates persistent session; session-open hook with persistent label
@@ -6805,7 +6805,7 @@ test("code review hardening: persistent session hook guard, silentWhenIdle unbin
         timeoutMs: 10_000,
         sessionMode: "reuse_own",
       },
-      notifyPolicy: "history_only",
+      notifyPolicy: "on_result",
     });
     const firstRun = await waitForRunCompletion(
       storage,
@@ -7839,10 +7839,14 @@ test("storage auto-migrates legacy on_error/explicit_only notifyPolicy to on_res
     await storage.init();
 
     assert.equal((await storage.getJob("job_on_error"))?.notifyPolicy, "on_result");
+    assert.equal((await storage.getJob("job_on_error"))?.script?.skipOnEmptyOutput, true);
     assert.equal((await storage.getJob("job_explicit"))?.notifyPolicy, "on_result");
     assert.equal((await storage.getJob("job_history"))?.notifyPolicy, "history_only");
+    assert.equal((await storage.getJob("job_history"))?.script?.skipOnEmptyOutput, false);
     assert.equal((await storage.getJob("job_missing"))?.notifyPolicy, "history_only");
+    assert.equal((await storage.getJob("job_missing"))?.script?.skipOnEmptyOutput, false);
     assert.equal((await storage.getJob("job_on_result"))?.notifyPolicy, "on_result");
+    assert.equal((await storage.getJob("job_on_result"))?.script?.skipOnEmptyOutput, true);
 
     // Migrated policies are persisted to disk so subsequent loads see canonical values
     const persisted = JSON.parse(await readFile(join(tempDir, "jobs.json"), "utf8")) as {
@@ -8017,6 +8021,253 @@ test("flat create/update defaults enable notifications and silent-when-idle whil
     });
     assert.equal(eventSwitched.job.agent?.sessionMode, "existing_agent");
     assert.equal(eventSwitched.job.agent?.silentWhenIdle, false);
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("notifications gate silent-when-idle and skip-on-empty-output across service, runner, and persistent sessions", async () => {
+  const tempDir = await mkdtemp(join(tmpdir(), "paseo-auto-notify-gate-"));
+  try {
+    const storage = new AutomationStorage(tempDir);
+    await storage.init();
+
+    const capturedPrompts: string[][] = [];
+    let hookFn: ((event: { request: { purpose: string; labels?: Record<string, string>; agentId?: string; tools: Array<{ name: string; execute: (input: Record<string, unknown>) => unknown }>; appendSystemPrompt?: string[] } }, ctx: { paseo: unknown }) => Promise<{ tools: unknown[]; appendSystemPrompt?: string[] } | undefined>) | null = null;
+    const mockServer = {
+      addHook: (_name: string, fn: typeof hookFn) => {
+        hookFn = fn;
+        return () => { hookFn = null; };
+      },
+    } as unknown as Parameters<AutomationAgentTools["install"]>[0];
+
+    const agentTools = new AutomationAgentTools();
+    let seq = 0;
+    const mockApi = {
+      config: { get: async () => ({ requestId: "r", config: {} }) },
+      providers: {
+        snapshot: async () => ({
+          entries: [
+            {
+              provider: "pi",
+              status: "ready",
+              enabled: true,
+              models: [{ id: "m1", label: "M1", isDefault: true }],
+            },
+          ],
+        }),
+      },
+      workspaces: makeMockWorkspaces(async (opts: { labels?: Record<string, string> }) => {
+        const agentId = `agt_gate_${++seq}`;
+        const hooked = await hookFn?.(
+          { request: { purpose: "turn", labels: opts.labels, agentId, tools: [] } },
+          { paseo: mockApi },
+        );
+        capturedPrompts.push(hooked?.appendSystemPrompt ?? []);
+        return {
+          id: agentId,
+          reload: async () => null,
+          waitForFinish: async () => ({ status: "idle", final: null, error: null, lastMessage: "Nothing new" }),
+          timeline: { refetch: async () => ({ entries: [] }) },
+          refresh: async () => ({ agent: { id: agentId, status: "idle", provider: "pi", model: "m1", cwd: tempDir, archivedAt: null } }),
+          run: async () => ({ status: "idle", final: null, error: null, lastMessage: "Still nothing new" }),
+          cancel: async () => {},
+        };
+      }),
+      agents: {
+        ref: (agentId: string) => ({
+          id: agentId,
+          refresh: async () => ({ agent: { id: agentId, status: "idle", provider: "pi", model: "m1", cwd: tempDir, archivedAt: null } }),
+          timeline: { refetch: async () => ({ entries: [] }) },
+          run: async () => ({ status: "idle", final: null, error: null, lastMessage: "Continued" }),
+          cancel: async () => {},
+        }),
+      },
+    } as unknown as PaseoApi;
+
+    const connection = new DaemonConnectionManager();
+    connection.attach(mockApi);
+    const notifier = new DefaultNotificationDispatcher();
+    const runner = new AutomationRunner(storage, connection, agentTools, notifier, () => {});
+    const scheduler = new AutomationScheduler(storage, runner, () => {});
+    const service = new AutomationService({
+      storage,
+      runner,
+      scheduler,
+      connection,
+      notifier,
+      notifySubscribers: () => {},
+    });
+    const removeHook = agentTools.install(mockServer, { service });
+
+    try {
+      // 1. Creating jobs with notifyPolicy="history_only" disables skipOnEmptyOutput & silentWhenIdle by default,
+      //    while explicitly requesting silent/skip=true with history_only fails with a clear conflict error.
+      await assert.rejects(
+        () =>
+          service.createJobFromFlat({
+            name: "Conflicting Script",
+            mode: "script",
+            scheduleKind: "interval",
+            intervalMinutes: 60,
+            command: `printf "   \\n"`,
+            skipOnEmptyOutput: true,
+            notifyPolicy: "history_only",
+          }),
+        /history_only.*skipOnEmptyOutput|skipOnEmptyOutput.*on_result/,
+      );
+
+      const quietScript = await service.createJobFromFlat({
+        name: "Quiet Script",
+        mode: "script",
+        scheduleKind: "interval",
+        intervalMinutes: 60,
+        command: `printf "   \\n"`,
+        notifyPolicy: "history_only",
+      });
+      assert.equal(quietScript.job.notifyPolicy, "history_only");
+      assert.equal(quietScript.job.script?.skipOnEmptyOutput, false);
+
+      await assert.rejects(
+        () => service.updateJobFromFlat(quietScript.job.id, { skipOnEmptyOutput: true }),
+        /已关闭通知.*skipOnEmptyOutput.*on_result/,
+      );
+
+      // Running an empty-output script with notifications OFF finishes as success (not skipped)
+      const quietScriptRun = await waitForRunCompletion(
+        storage,
+        quietScript.job.id,
+        (await scheduler.runJobNow(quietScript.job)).id,
+      );
+      assert.equal(quietScriptRun.status, "success");
+
+      // Enabling notifications via updateJobFromFlat defaults skipOnEmptyOutput back to true
+      const reenabledScript = await service.updateJobFromFlat(quietScript.job.id, {
+        notifyPolicy: "on_result",
+      });
+      assert.equal(reenabledScript.job.notifyPolicy, "on_result");
+      assert.equal(reenabledScript.job.script?.skipOnEmptyOutput, true);
+
+      // 2. Agent job with notifications OFF disables silentWhenIdle by default, rejects explicit silentWhenIdle=true,
+      //    omits SILENT_IDLE_PROMPT, and finishes as success
+      await assert.rejects(
+        () =>
+          service.createJobFromFlat({
+            name: "Conflicting Agent",
+            mode: "agent",
+            scheduleKind: "interval",
+            intervalMinutes: 60,
+            prompt: "Check status",
+            silentWhenIdle: true,
+            notifyPolicy: "history_only",
+          }),
+        /history_only.*silentWhenIdle|silentWhenIdle.*on_result/,
+      );
+      await assert.rejects(
+        () =>
+          service.createJobFromFlat({
+            name: "Conflicting Existing Agent",
+            mode: "agent",
+            scheduleKind: "interval",
+            intervalMinutes: 60,
+            prompt: "Check status",
+            sessionMode: "existing_agent",
+            targetAgentId: "agt_existing_1",
+            silentWhenIdle: true,
+            notifyPolicy: "history_only",
+          }),
+        /existing_agent.*silentWhenIdle/,
+      );
+
+      const quietAgent = await service.createJobFromFlat({
+        name: "Quiet Agent",
+        mode: "agent",
+        scheduleKind: "interval",
+        intervalMinutes: 60,
+        prompt: "Check status",
+        notifyPolicy: "history_only",
+      });
+      assert.equal(quietAgent.job.notifyPolicy, "history_only");
+      assert.equal(quietAgent.job.agent?.silentWhenIdle, false);
+
+      await assert.rejects(
+        () => service.updateJobFromFlat(quietAgent.job.id, { silentWhenIdle: true }),
+        /已关闭通知.*silentWhenIdle.*on_result/,
+      );
+
+      const quietAgentRun = await waitForRunCompletion(
+        storage,
+        quietAgent.job.id,
+        (await scheduler.runJobNow(quietAgent.job)).id,
+      );
+      assert.equal(quietAgentRun.status, "success");
+      assert.equal(capturedPrompts.at(-1)?.length ?? 0, 0, "history_only agent must not receive SILENT_IDLE_PROMPT");
+
+      // Re-enabling notifications defaults silentWhenIdle to true unless explicitly set to false
+      const reenabledExplicitFalse = await service.updateJobFromFlat(quietAgent.job.id, {
+        notifyPolicy: "on_result",
+        silentWhenIdle: false,
+      });
+      assert.equal(reenabledExplicitFalse.job.agent?.silentWhenIdle, false);
+
+      await service.updateJobFromFlat(quietAgent.job.id, { notifyPolicy: "history_only" });
+      const reenabledDefaultTrue = await service.updateJobFromFlat(quietAgent.job.id, {
+        notifyPolicy: "on_result",
+      });
+      assert.equal(reenabledDefaultTrue.job.agent?.silentWhenIdle, true);
+
+      // 3. Turning notifications OFF on a bound reuse_own job with silentWhenIdle=true resets persistentAgentId
+      const persistentSilent = await service.createJobFromFlat({
+        name: "Persistent Silent Agent",
+        mode: "agent",
+        scheduleKind: "interval",
+        intervalMinutes: 60,
+        prompt: "Monitor",
+        sessionMode: "reuse_own",
+        silentWhenIdle: true,
+        notifyPolicy: "on_result",
+      });
+      await waitForRunCompletion(
+        storage,
+        persistentSilent.job.id,
+        (await scheduler.runJobNow(persistentSilent.job)).id,
+      );
+      assert.ok((await storage.getJob(persistentSilent.job.id))?.persistentAgentId);
+      assert.ok(
+        capturedPrompts.at(-1)?.some((p) => p.includes("silent-when-idle")),
+        "on_result + silentWhenIdle must append SILENT_IDLE_PROMPT",
+      );
+
+      const turnedOff = await service.updateJobFromFlat(persistentSilent.job.id, {
+        notifyPolicy: "history_only",
+      });
+      assert.equal(turnedOff.job.agent?.silentWhenIdle, false);
+      assert.equal(
+        turnedOff.job.persistentAgentId,
+        null,
+        "disabling notifications must unbind persistentAgentId when silentWhenIdle was active",
+      );
+
+      // 4. Runtime defense-in-depth: even if storage has legacy history_only + silentWhenIdle=true, runner ignores silence
+      const unmigratedAgent = await storage.saveJob({
+        name: "Unmigrated Legacy Agent",
+        enabled: true,
+        mode: "agent",
+        schedule: { kind: "interval", minutes: 60 },
+        agent: { prompt: "Check", silentWhenIdle: true, timeoutMs: 10_000 },
+        notifyPolicy: "history_only",
+      });
+      const unmigratedRun = await waitForRunCompletion(
+        storage,
+        unmigratedAgent.id,
+        (await scheduler.runJobNow(unmigratedAgent)).id,
+      );
+      assert.equal(unmigratedRun.status, "success");
+      assert.equal(capturedPrompts.at(-1)?.length ?? 0, 0);
+    } finally {
+      removeHook();
+      await runner.cancelAll();
+    }
   } finally {
     await rm(tempDir, { recursive: true, force: true });
   }

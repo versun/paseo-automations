@@ -23,6 +23,8 @@ import {
   AUTOMATION_SESSION_MODE_LABEL,
   hasPersistentSessionConfigChanged,
   resolveAgentSessionMode,
+  resolveEffectiveSilentWhenIdle,
+  resolveEffectiveSkipOnEmptyOutput,
   type AgentExecution,
   type AgentSessionMode,
   type AutomationJob,
@@ -655,12 +657,19 @@ export class AutomationRunner {
     agentId: string,
     isCancelled: () => boolean,
   ): Promise<boolean> {
+    const runAgentSpec = {
+      ...spec,
+      silentWhenIdle: resolveEffectiveSilentWhenIdle({ notifyPolicy: job.notifyPolicy, agent: spec }),
+    };
     return this.updateJobPersistentAgent(job, (cur) =>
       !isCancelled() &&
       cur.mode === "agent" &&
       resolveAgentSessionMode(cur.agent) === "reuse_own" &&
       !cur.persistentAgentId &&
-      !hasPersistentSessionConfigChanged(cur.agent, spec)
+      !hasPersistentSessionConfigChanged(
+        cur.agent ? { ...cur.agent, silentWhenIdle: resolveEffectiveSilentWhenIdle(cur) } : cur.agent,
+        runAgentSpec,
+      )
         ? agentId
         : undefined,
     );
@@ -802,7 +811,7 @@ export class AutomationRunner {
 
     const stdout = capture.stdout.trim();
     if (exitCode === 0) {
-      if (!stdout && spec.skipOnEmptyOutput) {
+      if (!stdout && resolveEffectiveSkipOnEmptyOutput(job)) {
         return skippedRun(run, endedAt, "empty_output", "输出为空，已静默跳过", { exitCode });
       }
       const resultText = truncateResult(stdout);
@@ -941,7 +950,8 @@ export class AutomationRunner {
       }
       const baseline = await readTimelineBaseline(existingHandle);
       if (execState.cancelled) return { outcome: await cancel({ ...run, agentId }) };
-      if (bindForTools) this.agentTools.registerRun(run.id, { jobId: job.id, agentId, silentWhenIdle: spec.silentWhenIdle });
+      const effectiveSilentWhenIdle = resolveEffectiveSilentWhenIdle(job);
+      if (bindForTools) this.agentTools.registerRun(run.id, { jobId: job.id, agentId, silentWhenIdle: effectiveSilentWhenIdle });
       return {
         outcome: null as null,
         handle: existingHandle,
@@ -1046,7 +1056,7 @@ export class AutomationRunner {
         }
         this.agentTools.registerRun(run.id, {
           ...(sessionMode === "reuse_own" ? { jobId: job.id } : {}),
-          silentWhenIdle: spec.silentWhenIdle,
+          silentWhenIdle: resolveEffectiveSilentWhenIdle(job),
         });
         agentHandle = await workspaceHandle.agents.create({
           config: { provider: resolved.providerSpec, ...(thinkingOptionId ? { thinkingOptionId } : {}) },
@@ -1268,6 +1278,7 @@ export class AutomationRunner {
       }
       const notifications = sessionMode === "existing_agent" ? [] : this.agentTools.getNotifications(run.id);
 
+      const effectiveSilentWhenIdle = resolveEffectiveSilentWhenIdle(job);
       await writeAgentRunLog({
         endedAt,
         finishStatus,
@@ -1277,7 +1288,7 @@ export class AutomationRunner {
           `AgentId: ${handle.id}`,
           `Provider: ${providerLabel}`,
           `CWD: ${effectiveCwdLog}`,
-          `SilentWhenIdle: ${spec.silentWhenIdle}`,
+          `SilentWhenIdle: ${effectiveSilentWhenIdle}`,
         ],
         extraHeaderLines: [
           ...(finishErrorKind ? [`ErrorKind: ${finishErrorKind}`] : []),
@@ -1298,7 +1309,7 @@ export class AutomationRunner {
           resultText: truncateResult(assistantReply),
         });
       }
-      if (sessionMode !== "existing_agent" && spec.silentWhenIdle && notifications.length === 0) {
+      if (effectiveSilentWhenIdle && notifications.length === 0) {
         return skippedRun(runningWithAgent, endedAt, "silent_idle", "静默模式无新通知（未调用 automation_notify）", {
           resultText: truncateResult(assistantReply),
         });

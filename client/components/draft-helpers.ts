@@ -6,6 +6,7 @@ import {
 } from "../../shared/schedule-time";
 import {
   isEventJob,
+  isNotifyEnabled,
   normalizeNotifyPolicy,
   resolveAgentSessionMode,
   type AgentSessionMode,
@@ -82,8 +83,7 @@ export type ScheduleFormFields = Pick<
   "preset" | "hour" | "minute" | "weekday" | "intervalMinutes" | "onceText" | "cronExpr" | "timeZone"
 >;
 
-export const isNotifyEnabled = (policy: NotifyPolicy): boolean =>
-  normalizeNotifyPolicy(policy) === "on_result";
+export { isNotifyEnabled };
 
 export function toggleNotifyPolicy(current: NotifyPolicy): CanonicalNotifyPolicy {
   return isNotifyEnabled(current) ? "history_only" : "on_result";
@@ -141,12 +141,17 @@ const MASKED_TIME_FIELDS: Omit<ScheduleFormFields, "preset"> = {
   timeZone: "",
 };
 
-export const snapshotDraft = (v: EditorFormState): string =>
-  JSON.stringify(
+export const snapshotDraft = (v: EditorFormState): string => {
+  const maskedSchedule =
     v.preset === "trigger"
       ? { ...v, ...MASKED_TIME_FIELDS }
-      : { ...v, ...MASKED_TRIGGER_FIELDS },
+      : { ...v, ...MASKED_TRIGGER_FIELDS };
+  return JSON.stringify(
+    isNotifyEnabled(v.notifyPolicy)
+      ? maskedSchedule
+      : { ...maskedSchedule, skipOnEmptyOutput: false, silentWhenIdle: false },
   );
+};
 
 export const canAllowPastOnce = (job: AutomationJob | null): boolean =>
   Boolean(job && job.enabled === false && job.schedule.kind === "once");
@@ -201,6 +206,8 @@ export function buildFormState(
   const agent = job?.agent;
   const scheduleFields = detectSchedulePreset(job?.schedule, defaultTimeZone);
   const preset: SchedulePreset = !job && initialPreset ? initialPreset : scheduleFields.preset;
+  const notifyPolicy = job ? normalizeNotifyPolicy(job.notifyPolicy) : "on_result";
+  const notifyEnabled = isNotifyEnabled(notifyPolicy);
   return {
     name: job?.name ?? "",
     notes: job?.notes ?? "",
@@ -223,7 +230,7 @@ export function buildFormState(
     scriptCwd: script?.cwd ?? "",
     scriptTimeoutSec: msToSecText(script?.timeoutMs ?? 300_000),
     skipExitCodesText: (script?.skipExitCodes ?? [2]).join(", "),
-    skipOnEmptyOutput: script?.skipOnEmptyOutput ?? true,
+    skipOnEmptyOutput: notifyEnabled ? (script?.skipOnEmptyOutput ?? true) : true,
     agentPrompt: agent?.prompt ?? "",
     agentSessionMode: resolveAgentSessionMode(agent),
     agentTargetAgentId: agent?.targetAgentId ?? "",
@@ -234,9 +241,9 @@ export function buildFormState(
     preRunCommand: agent?.preRun?.command ?? "",
     preRunTimeoutSec: msToSecText(agent?.preRun?.timeoutMs ?? 120_000),
     preRunInjectOutput: agent?.preRun?.injectOutput ?? true,
-    silentWhenIdle: agent?.silentWhenIdle ?? true,
+    silentWhenIdle: notifyEnabled ? (agent?.silentWhenIdle ?? true) : true,
     agentTimeoutSec: msToSecText(agent?.timeoutMs ?? 600_000),
-    notifyPolicy: job ? normalizeNotifyPolicy(job.notifyPolicy) : "on_result",
+    notifyPolicy,
   };
 }
 
@@ -310,6 +317,7 @@ function buildExecutionFields(
   editingJob: Pick<AutomationJob, "script" | "agent"> | null,
   t: AppTranslate,
 ): { ok: true; fields: Pick<AutomationJobDraft, "script" | "agent"> } | { ok: false; error: string } {
+  const notifyEnabled = isNotifyEnabled(values.notifyPolicy);
   if (values.mode === "script") {
     if (!values.scriptCommand.trim()) return { ok: false, error: t("editor.error.scriptRequired") };
     const timeout = parseStrictInt(values.scriptTimeoutSec, t("editor.field.scriptTimeout"), 1, 3600, t);
@@ -330,7 +338,7 @@ function buildExecutionFields(
           cwd: values.scriptCwd.trim() || undefined,
           timeoutMs: secToMs(timeout.value, editingJob?.script?.timeoutMs),
           skipExitCodes: skipCodes,
-          skipOnEmptyOutput: values.skipOnEmptyOutput,
+          skipOnEmptyOutput: notifyEnabled ? values.skipOnEmptyOutput : false,
         },
       },
     };
@@ -364,7 +372,7 @@ function buildExecutionFields(
         cwd: values.agentCwd.trim() || undefined,
         prompt: values.agentPrompt.trim(),
         preRun,
-        silentWhenIdle: isExisting ? false : values.silentWhenIdle,
+        silentWhenIdle: notifyEnabled && !isExisting ? values.silentWhenIdle : false,
         timeoutMs: secToMs(agentTimeout.value, editingJob?.agent?.timeoutMs),
         sessionMode: values.agentSessionMode,
         targetAgentId: isExisting ? values.agentTargetAgentId.trim() : undefined,

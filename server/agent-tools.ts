@@ -15,6 +15,7 @@ import {
   TriggerProviderSchema,
   TriggerResourceSchema,
   resolveAgentSessionMode,
+  resolveEffectiveSilentWhenIdle,
 } from "../shared/schema";
 import type { AutomationService } from "./service";
 
@@ -47,7 +48,7 @@ export const AUTOMATIONS_SYSTEM_PROMPT =
   "Paseo Automations (`automations_*` tools) is the default scheduler for recurring scripts, " +
   "scheduled AI agent tasks, one-shot reminders, and repository event-triggered jobs. " +
   "Use `automations_create` with `mode: \"script\"` for zero-token local scripts/commands and " +
-  "`mode: \"agent\"` for scheduled agent tasks (defaults to `silentWhenIdle: true` for `fresh`/`reuse_own`; optionally gated by `preRunCommand`). " +
+  "`mode: \"agent\"` for scheduled agent tasks (defaults to `silentWhenIdle: true` for `fresh`/`reuse_own` when notifications are enabled; optionally gated by `preRunCommand`). " +
   "Time-based `scheduleKind` values are `\"cron\"`, `\"interval\"`, and `\"once\"`. " +
   "Platform event triggers (GitHub, Gitea, and GitLab issues, pull_requests, actions, releases) are unified as `AutomationJob`s with `schedule.kind = \"event\"`: " +
   "users add API credentials in the Automations UI, then AI sessions use `automations_triggers_list` to inspect connections and event jobs, " +
@@ -55,7 +56,7 @@ export const AUTOMATIONS_SYSTEM_PROMPT =
   "For `mode: \"agent\"`, `sessionMode` supports `\"fresh\"` (default: new background session per run), " +
   "`\"reuse_own\"` (a job-owned persistent background session reused across runs; reset via `automations_update` or `automations_triggers_update` with `resetSession: true`), " +
   "and `\"existing_agent\"` (continue an existing Paseo session by `targetAgentId`; incompatible with `silentWhenIdle`, use `preRunCommand` for zero-token gating). " +
-  "Set `notifyPolicy` (`\"on_result\"` default — notifies on output or failure; `\"history_only\"` — notifications off, history only) to control Paseo desktop, web, and mobile push notifications. " +
+  "Set `notifyPolicy` (`\"on_result\"` default — notifies on output or failure, with optional silent-when-idle suppression; `\"history_only\"` — notifications off, history only, disables silent-when-idle) to control Paseo desktop, web, and mobile push notifications. " +
   "Use the unified `automations_list`, `automations_get`, `automations_update`, `automations_toggle`, `automations_run_now`, `automations_cancel`, `automations_delete`, `automations_runs`, and `automations_run_log` tools across both time-scheduled and event-triggered jobs " +
   "(deletion only stops future triggers — in-flight runs finish naturally, and History keeps the deleted job's runs/logs from the last 30 days by default, counted from each run's start time). " +
   "Keep using Paseo's native `create_heartbeat` / `delete_heartbeat` ONLY for lightweight reminders that wake up THIS current conversation session without full automation scheduling, preRun gating, or run history.";
@@ -78,12 +79,12 @@ const SharedExecutionFlatFields = {
     .optional()
     .describe("Execution timeout in ms (script: 1000–3600000 default 300000; agent: 5000–3600000 default 600000)"),
   skipExitCodes: z.array(z.number().int()).optional().describe("Script exit codes treated as silent skip (default [2])"),
-  skipOnEmptyOutput: z.boolean().optional().describe("Treat empty stdout on exit 0 as silent skip (default true)"),
+  skipOnEmptyOutput: z.boolean().optional().describe("Treat empty stdout on exit 0 as silent skip when notifications are enabled (default true; disabled when notifyPolicy is `history_only`)"),
   prompt: z.string().optional().describe("Prompt sent to the spawned agent (required when mode is `agent`)"),
   provider: z.string().optional().describe("Optional Paseo provider ID override"),
   model: z.string().optional().describe("Optional model ID override"),
   thinking: z.string().optional().describe("Optional thinking level override"),
-  silentWhenIdle: z.boolean().optional().describe("When true, injects `automation_notify` and suppresses idle runs (default true for `fresh`/`reuse_own`; unsupported for `existing_agent`)"),
+  silentWhenIdle: z.boolean().optional().describe("When true and notifications are enabled, injects `automation_notify` and suppresses idle runs (default true for `fresh`/`reuse_own` with `notifyPolicy: \"on_result\"`; unsupported for `existing_agent` and disabled when `notifyPolicy` is `history_only`)"),
   sessionMode: AgentSessionModeSchema.optional().describe("Agent session mode: `fresh` (default), `reuse_own`, or `existing_agent`"),
   targetAgentId: z.string().optional().describe("Target Paseo agent ID (required when sessionMode is `existing_agent`)"),
   preRunCommand: z.string().optional().describe("Optional zero-token shell gate command run before spawning the agent"),
@@ -92,7 +93,7 @@ const SharedExecutionFlatFields = {
   preRunSkipExitCodes: z.array(z.number().int()).optional().describe("Exit codes from preRunCommand that skip agent (default [2])"),
   preRunInjectOutput: z.boolean().optional().describe("Inject preRunCommand stdout into the agent prompt (default true)"),
   notifyPolicy: CanonicalNotifyPolicySchema.optional().describe(
-    "Paseo push notification policy: `on_result` (default, push on output or failure) or `history_only` (notifications off, history only)",
+    "Paseo push notification policy: `on_result` (default, push on output or failure) or `history_only` (notifications off, history only; also disables silent-when-idle / skipOnEmptyOutput)",
   ),
 };
 
@@ -624,7 +625,7 @@ export class AutomationAgentTools {
             ) {
               return;
             }
-            silentWhenIdle = Boolean(target.agent?.silentWhenIdle);
+            silentWhenIdle = resolveEffectiveSilentWhenIdle(target);
           } catch (error) {
             console.error("[paseo-automations] Failed to inspect persistent automation job in agent.open.before:", error);
             return;

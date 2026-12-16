@@ -210,6 +210,26 @@ export function normalizeNotifyPolicy(
   return policy === "history_only" || !policy ? "history_only" : "on_result";
 }
 
+export function isNotifyEnabled(policy?: NotifyPolicy | null): boolean {
+  return normalizeNotifyPolicy(policy) === "on_result";
+}
+
+export function resolveEffectiveSilentWhenIdle(
+  job: Pick<AutomationJob, "notifyPolicy" | "agent">,
+): boolean {
+  return (
+    isNotifyEnabled(job.notifyPolicy) &&
+    resolveAgentSessionMode(job.agent) !== "existing_agent" &&
+    Boolean(job.agent?.silentWhenIdle)
+  );
+}
+
+export function resolveEffectiveSkipOnEmptyOutput(
+  job: Pick<AutomationJob, "notifyPolicy" | "script">,
+): boolean {
+  return isNotifyEnabled(job.notifyPolicy) && Boolean(job.script?.skipOnEmptyOutput);
+}
+
 const JobCoreShape = {
   name: z.string().min(1),
   notes: z.string().optional(),
