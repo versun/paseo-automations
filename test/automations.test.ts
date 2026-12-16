@@ -7786,7 +7786,7 @@ test("PaseoNotifierChannel enforces policy/channel/global toggle, handles all Pa
     assert.equal(finishedSilent.status, "success");
     assert.equal(sentInputs.length, 2, "history_only must not send Paseo push notifications");
 
-    const history = await storage.queryRuns({ filter: "meaningful", limit: 20 });
+    const history = await storage.queryRuns({ filter: "all", limit: 20 });
     assert.deepEqual(
       new Set(history.runs.map((r) => r.id)),
       new Set([launchedFail.id, launchedOk.id, launchedSilent.id]),
@@ -8017,6 +8017,80 @@ test("flat create/update defaults enable notifications and silent-when-idle whil
     });
     assert.equal(eventSwitched.job.agent?.sessionMode, "existing_agent");
     assert.equal(eventSwitched.job.agent?.silentWhenIdle, false);
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("history run filters support all, success, and failed with all as default", async () => {
+  assert.equal(listRunsRpc.input.parse({}).filter, "all");
+
+  const tempDir = await mkdtemp(join(tmpdir(), "paseo-auto-run-filters-"));
+  try {
+    const storage = new AutomationStorage(tempDir);
+    const job = await storage.saveJob({
+      name: "Filter Test Job",
+      enabled: true,
+      mode: "script",
+      schedule: { kind: "interval", minutes: 60 },
+      script: {
+        command: "echo ok",
+        timeoutMs: 10_000,
+        skipExitCodes: [2],
+        skipOnEmptyOutput: true,
+      },
+      notifyPolicy: "history_only",
+    });
+
+    const base = Date.parse("2026-12-16T00:00:00.000Z");
+    const statuses: Array<{ id: string; status: "success" | "failed" | "skipped" | "cancelled" | "running" }> = [
+      { id: "run_success", status: "success" },
+      { id: "run_failed", status: "failed" },
+      { id: "run_skipped", status: "skipped" },
+      { id: "run_cancelled", status: "cancelled" },
+      { id: "run_running", status: "running" },
+    ];
+    for (let i = 0; i < statuses.length; i += 1) {
+      const { id, status } = statuses[i]!;
+      const ts = new Date(base + i * 60_000).toISOString();
+      await storage.upsertRun({
+        id,
+        jobId: job.id,
+        jobName: job.name,
+        mode: "script",
+        trigger: "manual",
+        scheduledFor: ts,
+        startedAt: ts,
+        endedAt: status === "running" ? null : ts,
+        durationMs: status === "running" ? null : 10,
+        status,
+        exitCode: null,
+        agentId: null,
+        summary: status,
+        resultText: null,
+        error: null,
+        notified: false,
+        readAt: null,
+      });
+    }
+
+    const allRes = await storage.queryRuns({ filter: "all", limit: 20 });
+    assert.deepEqual(
+      allRes.runs.map((r) => r.id),
+      ["run_running", "run_cancelled", "run_skipped", "run_failed", "run_success"],
+    );
+
+    const successRes = await storage.queryRuns({ filter: "success", limit: 20 });
+    assert.deepEqual(
+      successRes.runs.map((r) => r.id),
+      ["run_success"],
+    );
+
+    const failedRes = await storage.queryRuns({ filter: "failed", limit: 20 });
+    assert.deepEqual(
+      failedRes.runs.map((r) => r.id),
+      ["run_failed"],
+    );
   } finally {
     await rm(tempDir, { recursive: true, force: true });
   }

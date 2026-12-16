@@ -105,14 +105,14 @@
     "markAllRead": "全部标为已读（{{count}}）",
     "markedAllRead": "已将全部失败记录标记为已读",
     "filter": {
-      "meaningful": "有结果",
-      "failed": "失败",
-      "all": "全部"
+      "all": "全部",
+      "success": "成功",
+      "failed": "失败"
     },
     "loading": "加载运行历史…",
     "loadError": "无法加载运行历史：{{error}}",
     "emptyFailed": "暂无失败记录，一切安静正常",
-    "emptyMeaningful": "暂无有输出的运行记录（静默跳过已折叠）",
+    "emptySuccess": "暂无成功记录",
     "emptyAll": "尚无任何运行记录",
     "unread": "未读",
     "trigger": "触发：{{trigger}}",

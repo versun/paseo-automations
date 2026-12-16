@@ -7,6 +7,7 @@ import {
   AutomationWatchEventSchema,
   NotifierChannelInfoSchema,
   PluginSettingsSchema,
+  RunFilterSchema,
 } from "./schema";
 import {
   TriggerConnectionDraftSchema,
@@ -99,7 +100,7 @@ export const listRunsRpc = defineRpc({
   name: "automations.runs.list",
   input: z.object({
     jobId: z.string().optional(),
-    filter: z.enum(["meaningful", "failed", "all"]).default("meaningful"),
+    filter: RunFilterSchema.default("all"),
     limit: z.number().int().min(1).max(500).default(100),
   }),
   output: z.object({

@@ -5,7 +5,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { listRunsRpc, markRunsReadRpc } from "../../shared/rpc";
 import { formatDurationMs, formatTimeHM, getLocalDateKey, shiftDateKey } from "../../shared/schedule-time";
-import type { AutomationRun } from "../../shared/schema";
+import type { AutomationRun, RunFilter } from "../../shared/schema";
 import { getProviderDisplayName } from "../../shared/trigger";
 import {
   ActionButton,
@@ -22,16 +22,16 @@ import {
 import { RunStatusDot } from "../components/status-dots";
 import { useAppTranslation } from "../messages";
 
-export type HistoryFilter = "meaningful" | "failed" | "all";
+export type HistoryFilter = RunFilter;
 export interface HistoryFilterRequest {
   filter: HistoryFilter;
   seq: number;
 }
 
 const FILTER_OPTIONS = [
-  { key: "meaningful", labelKey: "history.filter.meaningful" },
-  { key: "failed", labelKey: "history.filter.failed" },
   { key: "all", labelKey: "history.filter.all" },
+  { key: "success", labelKey: "history.filter.success" },
+  { key: "failed", labelKey: "history.filter.failed" },
 ] as const;
 
 const NO_RUNS: AutomationRun[] = [];
@@ -64,7 +64,7 @@ export function HistoryView({
   const listRuns = useRpc(listRunsRpc);
   const markRunsRead = useRpc(markRunsReadRpc);
 
-  const [filter, setFilter] = useState<HistoryFilter>(filterRequest?.filter ?? "meaningful");
+  const [filter, setFilter] = useState<HistoryFilter>(filterRequest?.filter ?? "all");
   const [expandedRunId, setExpandedRunId] = useState<string | null>(null);
   const [markingAllRead, setMarkingAllRead] = useState(false);
 
@@ -188,8 +188,8 @@ export function HistoryView({
         <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13, paddingVertical: 24 }}>
           {filter === "failed"
             ? t("history.emptyFailed")
-            : filter === "meaningful"
-              ? t("history.emptyMeaningful")
+            : filter === "success"
+              ? t("history.emptySuccess")
               : t("history.emptyAll")}
         </Text>
       ) : (

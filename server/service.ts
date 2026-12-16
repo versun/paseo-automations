@@ -17,6 +17,7 @@ import {
   type AutomationRun,
   type EventSchedule,
   type PluginSettings,
+  type RunFilter,
   type ScheduleRule,
   type ScriptExecution,
   type StatusSummary,
@@ -677,7 +678,7 @@ export class AutomationService {
     return this.runner.cancelRun(jobId, runId);
   }
 
-  async listRuns(input: { jobId?: string; filter: "meaningful" | "failed" | "all"; limit: number }) {
+  async listRuns(input: { jobId?: string; filter: RunFilter; limit: number }) {
     return this.storage.queryRuns(input);
   }
   async getRunLog(runId: string) {

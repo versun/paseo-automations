@@ -110,7 +110,7 @@ function DetailResizeHandle({
 const isValidTab = (v?: string): v is ActiveTab =>
   v === "today" || v === "upcoming" || v === "all" || v === "history";
 const isValidHistoryFilter = (v?: string): v is HistoryFilter =>
-  v === "meaningful" || v === "failed" || v === "all";
+  v === "all" || v === "success" || v === "failed";
 
 export function AutomationsScreen({ theme, host, layout, params, navigation }: PluginScreenProps) {
   const { t } = useAppTranslation();

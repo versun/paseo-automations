@@ -27,6 +27,7 @@ import {
   type AutomationRun,
   type EventAutomationJob,
   type PluginSettings,
+  type RunFilter,
   type StatusSummary,
   type TriggerFilters,
   type TriggerProvider,
@@ -1036,11 +1037,15 @@ export class AutomationStorage {
     });
   }
 
-  async queryRuns(options: { jobId?: string; filter: "meaningful" | "failed" | "all"; limit: number }) {
+  async queryRuns(options: { jobId?: string; filter: RunFilter; limit: number }) {
     return this.enqueue(async () => {
       const { runsByJob } = await this.ensureLoadedUnlocked();
       const matches = (r: AutomationRun) =>
-        options.filter === "failed" ? r.status === "failed" : options.filter === "meaningful" ? r.status !== "skipped" : true;
+        options.filter === "failed"
+          ? r.status === "failed"
+          : options.filter === "success"
+            ? r.status === "success"
+            : true;
       const filtered = options.jobId
         ? (runsByJob.get(options.jobId) ?? []).filter(matches).reverse()
         : this.collectRunsDesc(runsByJob, matches);

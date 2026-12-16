@@ -259,6 +259,9 @@ export const RunStatusSchema = z.enum([
 
 export type RunStatus = z.infer<typeof RunStatusSchema>;
 
+export const RunFilterSchema = z.enum(["all", "success", "failed"]);
+export type RunFilter = z.infer<typeof RunFilterSchema>;
+
 export const RunTriggerSchema = z.enum(["schedule", "manual", "catch_up", "trigger"]);
 export type RunTrigger = z.infer<typeof RunTriggerSchema>;
 

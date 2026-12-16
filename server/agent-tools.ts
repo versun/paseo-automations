@@ -9,6 +9,7 @@ import {
   AgentSessionModeSchema,
   CanonicalNotifyPolicySchema,
   MAX_EXECUTION_TIMEOUT_MS,
+  RunFilterSchema,
   TriggerActionConclusionSchema,
   TriggerItemStateSchema,
   TriggerProviderSchema,
@@ -370,13 +371,13 @@ function createManagementTools(
       description: "Query recent run history across all jobs or for one specific job.",
       input: z.object({
         jobId: z.string().optional().describe("Optional job ID filter"),
-        filter: z.enum(["meaningful", "failed", "all"]).optional().describe("Run filter (default `all` with jobId, else `meaningful`)"),
+        filter: RunFilterSchema.optional().describe("Run filter (default `all`)"),
         limit: z.number().int().min(1).max(100).optional().describe("Max runs to return (default 20)"),
       }),
       execute: ({ jobId, filter, limit }, ctx) =>
         runTool(
           ctx.paseo,
-          () => service.listRuns({ jobId, filter: filter ?? (jobId ? "all" : "meaningful"), limit: limit ?? 20 }),
+          () => service.listRuns({ jobId, filter: filter ?? "all", limit: limit ?? 20 }),
           (result) => ({
             text:
               result.runs.length === 0

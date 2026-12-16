@@ -106,14 +106,14 @@
     "markAllRead": "Mark all read ({{count}})",
     "markedAllRead": "Marked all failed runs as read",
     "filter": {
-      "meaningful": "With output",
-      "failed": "Failed",
-      "all": "All"
+      "all": "All",
+      "success": "Succeeded",
+      "failed": "Failed"
     },
     "loading": "Loading run history…",
     "loadError": "Failed to load run history: {{error}}",
     "emptyFailed": "No failures — everything is running smoothly",
-    "emptyMeaningful": "No runs with output yet (silent skips are hidden)",
+    "emptySuccess": "No successful runs yet",
     "emptyAll": "No run history yet",
     "unread": "Unread",
     "trigger": "Trigger: {{trigger}}",
