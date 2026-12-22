@@ -21,6 +21,7 @@ export const PluginSettingsSchema = z.object({
       provider: z.string().default(""),
       model: z.string().optional(),
       thinking: z.string().optional(),
+      modeId: z.string().optional(),
     })
     .default({ provider: "" }),
   catchUpWindowMinutes: z.number().int().min(0).max(10080).default(720),

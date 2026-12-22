@@ -777,6 +777,7 @@ export class AutomationService {
         provider: normalizedDefault.provider ?? "",
         model: normalizedDefault.model,
         thinking: cleanOpt(settings.defaultAgent.thinking),
+        modeId: cleanOpt(settings.defaultAgent.modeId),
       },
     });
     this.notifySubscribers("settings_updated");
