@@ -23,6 +23,7 @@ import {
   AUTOMATION_SESSION_MODE_LABEL,
   hasPersistentSessionConfigChanged,
   resolveAgentSessionMode,
+  resolveEffectiveAllowSelfDelete,
   resolveEffectiveSilentWhenIdle,
   resolveEffectiveSkipOnEmptyOutput,
   type AgentExecution,
@@ -701,8 +702,16 @@ export class AutomationRunner {
           ? buildCancelledRun(run)
           : failedRun(run, new Date().toISOString(), summarizeText(message, "执行失败"), message, classifyRunError({ phase: "unknown", error }));
       }
-      hasExplicitNotification = this.agentTools.getNotifications(run.id).length > 0;
+      const notifications = this.agentTools.getNotifications(run.id);
+      hasExplicitNotification = notifications.length > 0;
       if (execState.cancelled && finalRun.status !== "cancelled") finalRun = buildCancelledRun(finalRun);
+      // Successful runs already carry these in resultText; keep the job's removal traceable on other outcomes too.
+      const selfFinishText = formatExplicitNotifications(notifications.filter((n) => n.selfFinish));
+      if (selfFinishText && finalRun.status === "failed") {
+        finalRun = { ...finalRun, error: [selfFinishText, finalRun.error].filter(Boolean).join("\n\n") };
+      } else if (selfFinishText && finalRun.status === "cancelled") {
+        finalRun = { ...finalRun, resultText: selfFinishText };
+      }
       await this.storage.upsertRun(finalRun);
     } finally {
       this.releaseActiveSlot(job.id, run.id);
@@ -951,7 +960,14 @@ export class AutomationRunner {
       const baseline = await readTimelineBaseline(existingHandle);
       if (execState.cancelled) return { outcome: await cancel({ ...run, agentId }) };
       const effectiveSilentWhenIdle = resolveEffectiveSilentWhenIdle(job);
-      if (bindForTools) this.agentTools.registerRun(run.id, { jobId: job.id, agentId, silentWhenIdle: effectiveSilentWhenIdle });
+      if (bindForTools) {
+        this.agentTools.registerRun(run.id, {
+          jobId: job.id,
+          agentId,
+          silentWhenIdle: effectiveSilentWhenIdle,
+          selfFinishJobId: resolveEffectiveAllowSelfDelete(job) ? job.id : undefined,
+        });
+      }
       return {
         outcome: null as null,
         handle: existingHandle,
@@ -1057,6 +1073,7 @@ export class AutomationRunner {
         this.agentTools.registerRun(run.id, {
           ...(sessionMode === "reuse_own" ? { jobId: job.id } : {}),
           silentWhenIdle: resolveEffectiveSilentWhenIdle(job),
+          selfFinishJobId: resolveEffectiveAllowSelfDelete(job) ? job.id : undefined,
         });
         agentHandle = await workspaceHandle.agents.create({
           config: { provider: resolved.providerSpec, ...(thinkingOptionId ? { thinkingOptionId } : {}) },
@@ -1315,7 +1332,11 @@ export class AutomationRunner {
         });
       }
 
-      const effectiveText = formatExplicitNotifications(notifications) || assistantReply;
+      const hasOnlySelfFinish = notifications.length > 0 && notifications.every((n) => Boolean(n.selfFinish));
+      const effectiveText =
+        !effectiveSilentWhenIdle && hasOnlySelfFinish
+          ? [formatExplicitNotifications(notifications), assistantReply].filter(Boolean).join("\n\n")
+          : formatExplicitNotifications(notifications) || assistantReply;
       const resultText = truncateResult(effectiveText);
       return finishRun(runningWithAgent, endedAt, {
         status: "success",

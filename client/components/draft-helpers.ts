@@ -70,6 +70,7 @@ export interface EditorFormState extends TriggerScheduleDraftFields {
   preRunTimeoutSec: string;
   preRunInjectOutput: boolean;
   silentWhenIdle: boolean;
+  agentAllowSelfDelete: boolean;
   agentTimeoutSec: string;
   notifyPolicy: CanonicalNotifyPolicy;
 }
@@ -146,11 +147,14 @@ export const snapshotDraft = (v: EditorFormState): string => {
     v.preset === "trigger"
       ? { ...v, ...MASKED_TIME_FIELDS }
       : { ...v, ...MASKED_TRIGGER_FIELDS };
-  return JSON.stringify(
-    isNotifyEnabled(v.notifyPolicy)
-      ? maskedSchedule
-      : { ...maskedSchedule, skipOnEmptyOutput: false, silentWhenIdle: false },
-  );
+  const maskedNotify = isNotifyEnabled(v.notifyPolicy)
+    ? maskedSchedule
+    : { ...maskedSchedule, skipOnEmptyOutput: false, silentWhenIdle: false };
+  const masked =
+    v.mode !== "agent" || v.agentSessionMode === "existing_agent"
+      ? { ...maskedNotify, agentAllowSelfDelete: false }
+      : maskedNotify;
+  return JSON.stringify(masked);
 };
 
 export const canAllowPastOnce = (job: AutomationJob | null): boolean =>
@@ -242,6 +246,7 @@ export function buildFormState(
     preRunTimeoutSec: msToSecText(agent?.preRun?.timeoutMs ?? 120_000),
     preRunInjectOutput: agent?.preRun?.injectOutput ?? true,
     silentWhenIdle: notifyEnabled ? (agent?.silentWhenIdle ?? true) : true,
+    agentAllowSelfDelete: agent?.allowSelfDelete ?? false,
     agentTimeoutSec: msToSecText(agent?.timeoutMs ?? 600_000),
     notifyPolicy,
   };
@@ -376,6 +381,7 @@ function buildExecutionFields(
         timeoutMs: secToMs(agentTimeout.value, editingJob?.agent?.timeoutMs),
         sessionMode: values.agentSessionMode,
         targetAgentId: isExisting ? values.agentTargetAgentId.trim() : undefined,
+        allowSelfDelete: !isExisting && values.agentAllowSelfDelete ? true : undefined,
       },
     },
   };

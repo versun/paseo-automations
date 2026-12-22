@@ -833,11 +833,14 @@ export class AutomationStorage {
     });
   }
 
-  async deleteJob(jobId: string): Promise<boolean> {
+  /** `guard` runs inside the storage transaction and may throw to reject the deletion. */
+  async deleteJob(jobId: string, guard?: (job: AutomationJob) => void): Promise<boolean> {
     return this.enqueue(async () => {
       const { jobs, triggerStates, runsByJob } = await this.ensureLoadedUnlocked();
+      const target = jobs.find((j) => j.id === jobId);
+      if (!target) return false;
+      guard?.(structuredClone(target));
       const filtered = jobs.filter((j) => j.id !== jobId);
-      if (filtered.length === jobs.length) return false;
       await this.writeJobsUnlocked(filtered);
       if (triggerStates[jobId]) {
         const { [jobId]: _, ...nextStates } = triggerStates;

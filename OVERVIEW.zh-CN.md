@@ -10,6 +10,7 @@
   - `fresh` — 每次运行创建全新后台会话
   - `reuse_own` — 跨运行复用的任务专属持久会话
   - `existing_agent` — 继续指定的已有交互式 Paseo 会话
+- **任务自行退役**：开启任务的 `allowSelfDelete` 开关（默认关闭）后，`fresh` 与 `reuse_own` 运行可通过 `automation_finish_self` 删除或暂停自身任务；原因保留在 History 中，并在任务通知开启时推送。
 - **仓库事件触发**：轮询 GitHub、Gitea 与 GitLab（含自托管实例）的 issues、PR/MR、CI 流水线结果与 releases，支持按状态、标签、分支、CI 结论、机器人作者、草稿及评论过滤。
 - **工作区与 AI 工具**：提供 Today、Upcoming、All、History 视图（支持全部 / 成功 / 失败筛选）与内联编辑；向交互式 Agent 暴露 `automations_*` 工具；支持在设置中一键接管为 Paseo 默认调度模块（保留原生 heartbeats）。
 

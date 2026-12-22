@@ -19,6 +19,7 @@ import { getSnapshotRpc } from "../shared/rpc";
 import {
   AUTOMATION_JOB_LABEL,
   AUTOMATION_RUN_LABEL,
+  AUTOMATION_SESSION_MODE_LABEL,
   AutomationJobSchema,
   AutomationRunSchema,
   DEFAULT_PLUGIN_SETTINGS,
@@ -197,6 +198,169 @@ test("invariant: AI management tools are deterministic, flat (no oneOf/anyOf), s
     const hasManagement = (result?.tools ?? []).some((t) => t.name.startsWith("automations_"));
     assert.equal(hasManagement, false, `management tools leaked into request: ${JSON.stringify(request)}`);
   }
+});
+
+test("invariant: automation_finish_self is never injected into interactive foreground sessions or non-opted-in automation runs", async () => {
+  type HookHandler = (
+    payload: {
+      request: {
+        purpose: "interactive" | "history" | "automation" | "turn";
+        background?: boolean;
+        agentId?: string;
+        labels?: Record<string, string>;
+        tools: unknown[];
+      };
+    },
+    context: { paseo: PaseoApi },
+  ) => Promise<
+    | {
+        tools?: Array<{ name: string }>;
+        appendSystemPrompt?: string[];
+      }
+    | undefined
+  >;
+
+  let registeredHook: HookHandler | null = null;
+  const fakeServer = {
+    addHook(name: string, handler: HookHandler) {
+      assert.equal(name, "agent.open.before");
+      registeredHook = handler;
+      return () => {};
+    },
+  } as unknown as PluginServerContext;
+
+  const stubService = {
+    async getSettings() {
+      return { ...DEFAULT_PLUGIN_SETTINGS, exposeToAgents: true };
+    },
+    async getJobDetail(jobId: string) {
+      if (jobId !== "job_persist_no_opt") return null;
+      return {
+        job: {
+          id: "job_persist_no_opt",
+          mode: "agent",
+          notifyPolicy: "on_result",
+          persistentAgentId: "agt_persist_1",
+          agent: {
+            prompt: "Monitor",
+            sessionMode: "reuse_own",
+            silentWhenIdle: true,
+            allowSelfDelete: false,
+            timeoutMs: 30_000,
+          },
+        },
+      };
+    },
+  } as unknown as AutomationService;
+
+  const tools = new AutomationAgentTools();
+  tools.install(fakeServer, { service: stubService });
+  assert.ok(registeredHook, "agent.open.before hook must be registered");
+  const invokeHook = registeredHook as HookHandler;
+  const fakeContext = { paseo: {} as PaseoApi };
+
+  // 1. Interactive foreground session must never receive automation_finish_self.
+  const interactive = await invokeHook(
+    { request: { purpose: "interactive", background: false, labels: {}, tools: [] } },
+    fakeContext,
+  );
+  assert.ok(interactive?.tools && interactive.tools.length > 0);
+  assert.equal(
+    interactive.tools.some((t) => t.name === "automation_finish_self"),
+    false,
+    "interactive foreground session must never receive automation_finish_self",
+  );
+  assert.equal(
+    (interactive.appendSystemPrompt ?? []).some((p) => p.includes("automation_finish_self")),
+    false,
+    "interactive foreground session must not receive SELF_FINISH_PROMPT",
+  );
+
+  // 2. Active fresh automation run whose job did not opt in to allowSelfDelete.
+  tools.registerRun("run_fresh_no_opt", { silentWhenIdle: true });
+  const freshNoOpt = await invokeHook(
+    {
+      request: {
+        purpose: "turn",
+        labels: { [AUTOMATION_JOB_LABEL]: "job_fresh_no_opt", [AUTOMATION_RUN_LABEL]: "run_fresh_no_opt" },
+        tools: [],
+      },
+    },
+    fakeContext,
+  );
+  assert.ok(freshNoOpt?.tools);
+  assert.ok(freshNoOpt.tools.some((t) => t.name === "automation_notify"));
+  assert.equal(
+    freshNoOpt.tools.some((t) => t.name === "automation_finish_self"),
+    false,
+    "fresh run without allowSelfDelete must never receive automation_finish_self",
+  );
+  assert.equal(
+    (freshNoOpt.appendSystemPrompt ?? []).some((p) => p.includes("automation_finish_self")),
+    false,
+    "fresh run without allowSelfDelete must not receive SELF_FINISH_PROMPT",
+  );
+  tools.clearRun("run_fresh_no_opt");
+
+  // 3. Active persistent reuse_own run whose job did not opt in to allowSelfDelete.
+  tools.registerRun("run_persist_no_opt", {
+    jobId: "job_persist_no_opt",
+    agentId: "agt_persist_1",
+    silentWhenIdle: true,
+  });
+  const persistActiveNoOpt = await invokeHook(
+    {
+      request: {
+        purpose: "turn",
+        agentId: "agt_persist_1",
+        labels: {
+          [AUTOMATION_JOB_LABEL]: "job_persist_no_opt",
+          [AUTOMATION_SESSION_MODE_LABEL]: "persistent",
+        },
+        tools: [],
+      },
+    },
+    fakeContext,
+  );
+  assert.ok(persistActiveNoOpt?.tools);
+  assert.ok(persistActiveNoOpt.tools.some((t) => t.name === "automation_notify"));
+  assert.equal(
+    persistActiveNoOpt.tools.some((t) => t.name === "automation_finish_self"),
+    false,
+    "active persistent run without allowSelfDelete must never receive automation_finish_self",
+  );
+  assert.equal(
+    (persistActiveNoOpt.appendSystemPrompt ?? []).some((p) => p.includes("automation_finish_self")),
+    false,
+  );
+  tools.clearRun("run_persist_no_opt");
+
+  // 4. Idle reopened persistent reuse_own session whose job did not opt in to allowSelfDelete.
+  const persistIdleNoOpt = await invokeHook(
+    {
+      request: {
+        purpose: "interactive",
+        agentId: "agt_persist_1",
+        labels: {
+          [AUTOMATION_JOB_LABEL]: "job_persist_no_opt",
+          [AUTOMATION_SESSION_MODE_LABEL]: "persistent",
+        },
+        tools: [],
+      },
+    },
+    fakeContext,
+  );
+  assert.ok(persistIdleNoOpt?.tools);
+  assert.ok(persistIdleNoOpt.tools.some((t) => t.name === "automation_notify"));
+  assert.equal(
+    persistIdleNoOpt.tools.some((t) => t.name === "automation_finish_self"),
+    false,
+    "idle persistent session without allowSelfDelete must never receive automation_finish_self",
+  );
+  assert.equal(
+    (persistIdleNoOpt.appendSystemPrompt ?? []).some((p) => p.includes("automation_finish_self")),
+    false,
+  );
 });
 
 test("invariant: SkipReasonSchema enforces canonical skip reasons and rejects arbitrary strings", () => {

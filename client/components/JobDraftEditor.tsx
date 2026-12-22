@@ -379,6 +379,7 @@ export function useJobDraftForm({
           model: values.agentModel,
           thinking: values.agentThinking,
           silentWhenIdle: effectiveSilentWhenIdle,
+          allowSelfDelete: values.agentAllowSelfDelete,
         },
       ),
   );
@@ -983,6 +984,17 @@ export function DraftAdvancedPanel({
           <Text style={{ color: theme.colors.statusWarning, fontSize: 11 }}>
             {notifyWarning}
           </Text>
+        ) : null}
+        {values.mode === "agent" ? (
+          <FieldRow label={t("editor.allowSelfDelete")} theme={theme} dimmed={isExistingSession}>
+            <ToggleSwitch
+              value={isExistingSession ? false : values.agentAllowSelfDelete}
+              disabled={isExistingSession}
+              onToggle={() => form.setField("agentAllowSelfDelete", !values.agentAllowSelfDelete)}
+              theme={theme}
+              accessibilityLabel={t("editor.allowSelfDelete")}
+            />
+          </FieldRow>
         ) : null}
         {form.willResetPersistentSession ? (
           <Text style={{ color: theme.colors.statusWarning, fontSize: 11 }}>

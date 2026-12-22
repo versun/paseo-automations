@@ -160,6 +160,8 @@ export const AgentExecutionSchema = z.object({
   timeoutMs: z.number().int().min(5000).max(MAX_EXECUTION_TIMEOUT_MS).default(600_000),
   sessionMode: AgentSessionModeSchema.optional(),
   targetAgentId: z.string().min(1).optional(),
+  /** Opt-in: lets this job's own `fresh`/`reuse_own` runs delete or pause this job (never other jobs). */
+  allowSelfDelete: z.boolean().optional(),
 });
 
 export type AgentExecution = z.infer<typeof AgentExecutionSchema>;
@@ -172,19 +174,20 @@ export function resolveAgentSessionMode(
 
 /**
  * Returns true when an agent configuration change invalidates a bound `reuse_own`
- * persistent session (working directory, provider/model/thinking, or silent-when-idle
- * system prompt state changed).
+ * persistent session (working directory, provider/model/thinking, silent-when-idle
+ * system prompt state, or self-delete tool availability changed).
  */
 export function hasPersistentSessionConfigChanged(
-  prev: Pick<AgentExecution, "cwd" | "provider" | "model" | "thinking" | "silentWhenIdle"> | null | undefined,
-  next: Pick<AgentExecution, "cwd" | "provider" | "model" | "thinking" | "silentWhenIdle"> | null | undefined,
+  prev: Pick<AgentExecution, "cwd" | "provider" | "model" | "thinking" | "silentWhenIdle" | "allowSelfDelete"> | null | undefined,
+  next: Pick<AgentExecution, "cwd" | "provider" | "model" | "thinking" | "silentWhenIdle" | "allowSelfDelete"> | null | undefined,
 ): boolean {
   return (
     (prev?.cwd?.trim() ?? "") !== (next?.cwd?.trim() ?? "") ||
     (prev?.provider?.trim() ?? "") !== (next?.provider?.trim() ?? "") ||
     (prev?.model?.trim() ?? "") !== (next?.model?.trim() ?? "") ||
     (prev?.thinking?.trim() ?? "") !== (next?.thinking?.trim() ?? "") ||
-    Boolean(prev?.silentWhenIdle) !== Boolean(next?.silentWhenIdle)
+    Boolean(prev?.silentWhenIdle) !== Boolean(next?.silentWhenIdle) ||
+    Boolean(prev?.allowSelfDelete) !== Boolean(next?.allowSelfDelete)
   );
 }
 
@@ -221,6 +224,14 @@ export function resolveEffectiveSilentWhenIdle(
     isNotifyEnabled(job.notifyPolicy) &&
     resolveAgentSessionMode(job.agent) !== "existing_agent" &&
     Boolean(job.agent?.silentWhenIdle)
+  );
+}
+
+export function resolveEffectiveAllowSelfDelete(job: Pick<AutomationJob, "mode" | "agent">): boolean {
+  return (
+    job.mode === "agent" &&
+    resolveAgentSessionMode(job.agent) !== "existing_agent" &&
+    job.agent?.allowSelfDelete === true
   );
 }
 

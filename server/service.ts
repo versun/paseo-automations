@@ -12,6 +12,7 @@ import {
   matchesJobQuery,
   normalizeNotifyPolicy,
   resolveAgentSessionMode,
+  resolveEffectiveAllowSelfDelete,
   type AgentExecution,
   type AutomationJob,
   type AutomationJobDraft,
@@ -63,6 +64,9 @@ function validateExecutionSpec(mode: "script" | "agent", script?: ScriptExecutio
       throw new Error(
         "指定已有会话模式（existing_agent）不支持无结果静默（silentWhenIdle）；如需零 token 门禁请使用前置门禁脚本（preRun）。",
       );
+    }
+    if (agent.allowSelfDelete) {
+      throw new Error("指定已有会话模式（existing_agent）不支持 allowSelfDelete；仅 fresh 与 reuse_own 会话可自行删除或暂停任务。");
     }
   }
 }
@@ -166,6 +170,7 @@ function normalizeExecutionSpec(
       prompt: rawAgent.prompt.trim(),
       silentWhenIdle: notifyEnabled ? rawAgent.silentWhenIdle : false,
       targetAgentId: sessionMode === "existing_agent" ? cleanOpt(rawAgent.targetAgentId) : undefined,
+      allowSelfDelete: rawAgent.allowSelfDelete ? true : undefined,
       preRun: rawAgent.preRun
         ? { ...rawAgent.preRun, command: rawAgent.preRun.command.trim(), cwd: cleanOpt(rawAgent.preRun.cwd) }
         : undefined,
@@ -290,7 +295,7 @@ function resolveSchedulePatch(existing: ScheduleRule, patch: FlatUpdateJobInput,
 const SCRIPT_ONLY_FIELDS = ["command", "args", "skipExitCodes", "skipOnEmptyOutput"] as const;
 const AGENT_ONLY_FIELDS = [
   "prompt", "provider", "model", "thinking", "silentWhenIdle", "sessionMode", "targetAgentId",
-  "resetSession", "preRunCommand", "preRunCwd", "preRunTimeoutMs", "preRunSkipExitCodes", "preRunInjectOutput",
+  "allowSelfDelete", "resetSession", "preRunCommand", "preRunCwd", "preRunTimeoutMs", "preRunSkipExitCodes", "preRunInjectOutput",
 ] as const;
 
 type FlatExecPatch = FlatCreateJobInput | FlatUpdateJobInput | FlatCreateEventJobInput | FlatUpdateEventJobInput;
@@ -409,6 +414,9 @@ function buildFlatExecution(
     if (!nextTargetAgentId) throw new Error("会话模式为 existing_agent 时必须提供 `targetAgentId`。");
   }
 
+  if (patch.allowSelfDelete === true && effMode === "existing_agent") {
+    throw new Error("指定已有会话模式（existing_agent）不支持 allowSelfDelete；仅 fresh 与 reuse_own 会话可自行删除或暂停任务。");
+  }
   if (patch.silentWhenIdle === true) {
     if (effMode === "existing_agent") {
       throw new Error(
@@ -451,6 +459,7 @@ function buildFlatExecution(
     timeoutMs: patch.timeoutMs ?? prev?.timeoutMs,
     sessionMode: nextSessionMode,
     targetAgentId: nextTargetAgentId,
+    allowSelfDelete: effMode === "existing_agent" ? undefined : patch.allowSelfDelete ?? prev?.allowSelfDelete,
   });
   if ((patch as { resetSession?: boolean }).resetSession && resolveAgentSessionMode(agent) !== "reuse_own") {
     throw new Error(`仅持久会话模式（reuse_own）的 Agent ${resetLabel ?? "任务"}支持 resetSession。`);
@@ -661,15 +670,28 @@ export class AutomationService {
     return { job: updated, previousAgentId };
   }
 
-  async deleteJob(jobId: string): Promise<boolean> {
-    const ok = await this.storage.deleteJob(jobId);
+  /** Applies a run's own `automation_finish_self` request; permission is re-checked inside the storage transaction. */
+  async finishOwnJob(jobId: string, action: "delete" | "pause"): Promise<void> {
+    const guard = (job: AutomationJob) => {
+      if (!resolveEffectiveAllowSelfDelete(job)) throw new Error("该任务未开启 allowSelfDelete，不能自行删除或暂停。");
+    };
+    if (action === "pause") {
+      await this.toggleJob(jobId, false, guard);
+    } else if (!(await this.deleteJob(jobId, guard))) {
+      throw new Error(`任务不存在：${jobId}`);
+    }
+  }
+
+  async deleteJob(jobId: string, guard?: (job: AutomationJob) => void): Promise<boolean> {
+    const ok = await this.storage.deleteJob(jobId, guard);
     if (ok) this.notifySubscribers("job_deleted");
     return ok;
   }
 
-  async toggleJob(jobId: string, enabled: boolean): Promise<AutomationJob> {
+  async toggleJob(jobId: string, enabled: boolean, guard?: (job: AutomationJob) => void): Promise<AutomationJob> {
     let unchanged: AutomationJob | null = null;
     const job = await this.storage.updateJobFields(jobId, (current) => {
+      guard?.(current);
       if (current.enabled === enabled) {
         unchanged = current;
         return null;

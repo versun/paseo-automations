@@ -18,7 +18,7 @@ Paseo 会自行编译 TypeScript 源码；克隆后只需 `npm ci`（已在 mani
 
 - **一个安静的工作区** — Today / Upcoming / All / History 视图（支持全部 / 成功 / 失败筛选），Things 风格内联编辑，侧边栏未读徽标，以及 Command Center 快捷新建命令。
 - **零 token 脚本任务** — 按计划运行本地命令或脚本，支持跳过退出码、随通知开关生效的空输出静默、超时与单任务并发控制。
-- **带前置门禁的 Agent 任务** — 定时运行的 Paseo agent 会话，可由零 token 的 `preRunCommand` 或随通知开关生效的 silentWhenIdle 门控；支持三种会话模式：全新会话、任务专属持久会话、或继续已有交互会话。
+- **带前置门禁的 Agent 任务** — 定时运行的 Paseo agent 会话，可由零 token 的 `preRunCommand` 或随通知开关生效的 silentWhenIdle 门控；支持三种会话模式：全新会话、任务专属持久会话、或继续已有交互会话。开启 `allowSelfDelete`（默认关闭）后，前两种会话可通过 `automation_finish_self` 删除或暂停自身任务。
 - **仓库事件触发** — 轮询 GitHub / Gitea / GitLab（含自托管实例）的 issues、pull requests、CI 结果与 releases，命中时以事件详情触发脚本或 agent。
 - **原生推送通知** — 运行结果先保存到 History，并可通过 Paseo 原生推送发送到桌面端、网页端和手机端；支持全局及按任务开关（`on_result` / `history_only`）。
 - **AI 可操作** — 交互式 Paseo agent 可获得完整的 `automations_*` 工具族（`automations_create`、`automations_triggers_create` 等），并可一键接管为 Paseo 默认调度器。

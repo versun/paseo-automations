@@ -748,6 +748,7 @@ export function AutomationDetailPane({
                       {isNotifyEnabled(form.values.notifyPolicy) && form.values.silentWhenIdle
                         ? t("detail.silentWhenIdleSuffix")
                         : ""}
+                      {form.values.agentAllowSelfDelete ? t("detail.allowSelfDeleteSuffix") : ""}
                     </Text>
                   ) : null}
                   {draftSessionMode !== "fresh" ? (

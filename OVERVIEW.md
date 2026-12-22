@@ -10,6 +10,7 @@ Manage local scheduled scripts, AI agent tasks, and repository event triggers in
   - `fresh` — new background session per run
   - `reuse_own` — persistent job-owned session reused across runs
   - `existing_agent` — continue an existing interactive Paseo session
+- **Self-retiring jobs:** With the per-job `allowSelfDelete` switch (off by default), `fresh` and `reuse_own` runs can delete or pause their own job through `automation_finish_self`; the reason is kept in History and pushed when job notifications are on.
 - **Repository event triggers:** Poll GitHub, Gitea, and GitLab (including self-hosted instances) for issues, pull/merge requests, CI runs, and releases, filtered by state, labels, branches, CI conclusions, bot authors, drafts, and comments.
 - **Workspace & AI tools:** Provides Today, Upcoming, All, and History views with all/success/failed filters and inline editing, exposes `automations_*` tools to interactive agents, and offers one-click takeover as Paseo's default schedule module while keeping native heartbeats intact.
 

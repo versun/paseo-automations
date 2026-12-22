@@ -730,3 +730,84 @@ test("turning notifications off coerces silent-when-idle on save, remembers in-s
   };
   assert.equal(snapshotDraft(turnedBackOff), baseline, "returning to history_only must not leave draft dirty");
 });
+
+test("agentAllowSelfDelete defaults off, round-trips, and is dropped for existing_agent", () => {
+  const job: AutomationJob = { ...SAMPLE_EVENT_JOB, agent: { ...SAMPLE_EVENT_JOB.agent!, allowSelfDelete: true } };
+  const opts = { connections: [SAMPLE_CONNECTION], defaultTimeZone: "UTC", t: ((k: string) => k) as never, locale: "en" };
+  assert.equal(buildFormState(SAMPLE_EVENT_JOB, "UTC", [SAMPLE_CONNECTION]).agentAllowSelfDelete, false);
+  const values = buildFormState(job, "UTC", [SAMPLE_CONNECTION]);
+  assert.equal(values.agentAllowSelfDelete, true);
+  const saved = composeValidatedDraft(values, job, opts);
+  assert.ok(saved.ok);
+  assert.equal(saved.draft.agent?.allowSelfDelete, true);
+  const existing = composeValidatedDraft(
+    { ...values, agentSessionMode: "existing_agent", agentTargetAgentId: "agent_x" },
+    job,
+    opts,
+  );
+  assert.ok(existing.ok);
+  assert.equal(existing.draft.agent?.allowSelfDelete, undefined);
+});
+
+test("snapshotDraft masks agentAllowSelfDelete when mode is script or sessionMode is existing_agent", () => {
+  // 1. Existing existing_agent job: previewing fresh + toggling agentAllowSelfDelete -> back to existing_agent is clean
+  const existingAgentJob: AutomationJob = {
+    ...SAMPLE_EVENT_JOB,
+    agent: {
+      ...SAMPLE_EVENT_JOB.agent!,
+      sessionMode: "existing_agent",
+      targetAgentId: "agent_target_1",
+      silentWhenIdle: false,
+    },
+  };
+  const existingInitial = buildFormState(existingAgentJob, "Asia/Shanghai", [SAMPLE_CONNECTION]);
+  const existingBaseline = snapshotDraft(existingInitial);
+
+  const toggledOnFresh: EditorFormState = {
+    ...existingInitial,
+    agentSessionMode: "fresh",
+    agentAllowSelfDelete: true,
+  };
+  assert.notEqual(
+    snapshotDraft(toggledOnFresh),
+    existingBaseline,
+    "switching to fresh and enabling agentAllowSelfDelete must mark draft dirty",
+  );
+
+  const backToExisting: EditorFormState = {
+    ...toggledOnFresh,
+    agentSessionMode: "existing_agent",
+  };
+  assert.equal(
+    snapshotDraft(backToExisting),
+    existingBaseline,
+    "returning to existing_agent after toggling agentAllowSelfDelete must not leave draft dirty",
+  );
+  assert.equal(backToExisting.agentAllowSelfDelete, true);
+
+  // 2. Existing script job: previewing agent + toggling agentAllowSelfDelete -> back to script is clean
+  const scriptInitial = buildFormState(SAMPLE_JOB, "Asia/Shanghai", []);
+  const scriptBaseline = snapshotDraft(scriptInitial);
+  const previewAgent: EditorFormState = {
+    ...scriptInitial,
+    mode: "agent",
+    agentAllowSelfDelete: true,
+  };
+  assert.notEqual(snapshotDraft(previewAgent), scriptBaseline);
+  const backToScript: EditorFormState = {
+    ...previewAgent,
+    mode: "script",
+  };
+  assert.equal(
+    snapshotDraft(backToScript),
+    scriptBaseline,
+    "returning to script mode after toggling agentAllowSelfDelete must not leave draft dirty",
+  );
+
+  // 3. Active fresh agent job: toggling agentAllowSelfDelete marks draft dirty
+  const freshInitial = buildFormState(SAMPLE_EVENT_JOB, "Asia/Shanghai", [SAMPLE_CONNECTION]);
+  assert.notEqual(
+    snapshotDraft({ ...freshInitial, agentAllowSelfDelete: true }),
+    snapshotDraft(freshInitial),
+  );
+});

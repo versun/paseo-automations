@@ -8346,3 +8346,363 @@ test("history run filters support all, success, and failed with all as default",
     await rm(tempDir, { recursive: true, force: true });
   }
 });
+
+test("automation_finish_self lets opted-in runs delete or pause only their own job and always reports the reason", async () => {
+  type RunTool = { name: string; execute: (input: Record<string, unknown>) => unknown };
+  type OpenRequest = {
+    purpose?: string;
+    agentId?: string;
+    labels?: Record<string, string>;
+    tools: RunTool[];
+    appendSystemPrompt?: string[];
+  };
+  type OpenHook = (
+    payload: { request: OpenRequest },
+    context: { paseo: PaseoApi },
+  ) => Promise<OpenRequest | undefined>;
+  type ToolResult = { isError?: boolean; text: string };
+
+  const tempDir = await mkdtemp(join(tmpdir(), "paseo-auto-finish-self-"));
+  try {
+    const storage = new AutomationStorage(tempDir);
+    await storage.init();
+    const agentTools = new AutomationAgentTools();
+    const captured: { hook?: OpenHook } = {};
+    let duringRun: (tool: RunTool | undefined, opened: OpenRequest) => Promise<void> = async () => {};
+    let onReusedRun: ((agentId: string) => Promise<string | null>) | null = null;
+    let assistantReplyText = "done";
+    let agentFails = false;
+    let agentSeq = 0;
+
+    const mockApi = {
+      config: { get: async () => ({ requestId: "r", config: {} }) },
+      providers: {
+        snapshot: async () => ({
+          entries: [{ provider: "pi", status: "ready", enabled: true, models: [{ id: "m1", label: "M1", isDefault: true }] }],
+        }),
+      },
+      workspaces: makeMockWorkspaces(async (opts: { labels?: Record<string, string> }) => {
+        agentSeq += 1;
+        const agentId = `agent_finish_${agentSeq}`;
+        const opened = await captured.hook!(
+          { request: { purpose: "turn", agentId, labels: opts.labels, tools: [] } },
+          { paseo: mockApi },
+        );
+        assert.ok(opened, "active automation run must receive run tools");
+        await duringRun(opened.tools.find((t) => t.name === "automation_finish_self"), opened);
+        return {
+          id: agentId,
+          reload: async () => null,
+          waitForFinish: async () =>
+            agentFails
+              ? { status: "error", final: null, error: "provider exploded", lastMessage: null }
+              : { status: "idle", final: null, error: null, lastMessage: assistantReplyText },
+          timeline: { refetch: async () => ({ entries: [] }) },
+        };
+      }),
+      agents: {
+        ref: (agentId: string) => ({
+          id: agentId,
+          reload: async () => null,
+          refresh: async () => ({
+            agent: { id: agentId, status: "idle", provider: "pi", model: "m1", cwd: tempDir, archivedAt: null },
+          }),
+          timeline: { refetch: async () => ({ entries: [] }) },
+          run: async () => {
+            const reply = onReusedRun ? await onReusedRun(agentId) : assistantReplyText;
+            return { status: "idle", final: null, error: null, lastMessage: reply };
+          },
+          cancel: async () => {},
+        }),
+      },
+    } as unknown as PaseoApi;
+
+    const connection = new DaemonConnectionManager();
+    connection.attach(mockApi);
+    const pushed: AutomationNotificationEvent[] = [];
+    const dispatchedRuns = new Set<string>();
+    const notifier = new DefaultNotificationDispatcher();
+    const origDispatch = notifier.dispatch.bind(notifier);
+    notifier.dispatch = async (event, job, settings) => {
+      try {
+        await origDispatch(event, job, settings);
+      } finally {
+        dispatchedRuns.add(event.runId);
+      }
+    };
+    notifier.register({
+      id: "capture",
+      label: "capture",
+      description: "capture",
+      isEnabled: () => true,
+      shouldSend: () => true,
+      send: async (event) => {
+        pushed.push(event);
+      },
+    });
+    const runner = new AutomationRunner(storage, connection, agentTools, notifier, () => {});
+    const scheduler = new AutomationScheduler(storage, runner);
+    const service = new AutomationService({ storage, runner, scheduler, connection, notifier, notifySubscribers: () => {} });
+    agentTools.install(
+      {
+        addHook: (_name: string, fn: OpenHook) => {
+          captured.hook = fn;
+          return () => {};
+        },
+      } as unknown as PluginServerContext,
+      { service },
+    );
+
+    const createJob = async (
+      name: string,
+      extra: {
+        allowSelfDelete?: boolean;
+        sessionMode?: "fresh" | "reuse_own";
+        notifyPolicy?: "on_result" | "history_only";
+      } = {},
+    ) =>
+      (
+        await service.createJobFromFlat({
+          name,
+          mode: "agent",
+          scheduleKind: "interval",
+          intervalMinutes: 60,
+          prompt: "Watch until shipped",
+          ...extra,
+        })
+      ).job;
+    const runOnce = async (jobId: string) =>
+      waitForRunCompletion(storage, jobId, (await service.runJobNow(jobId)).id);
+
+    const bystander = await createJob("Bystander");
+
+    // Default off: neither the tool nor its prompt is exposed.
+    duringRun = async (tool, opened) => {
+      assert.equal(tool, undefined);
+      assert.ok(!opened.appendSystemPrompt?.some((p) => p.includes("automation_finish_self")));
+    };
+    assert.equal((await runOnce(bystander.id)).skipReason, "silent_idle");
+
+    // Delete, in both plugin-owned session modes; silent-when-idle must not swallow the reason.
+    for (const sessionMode of ["fresh", "reuse_own"] as const) {
+      const job = await createJob(`Retire ${sessionMode}`, { allowSelfDelete: true, sessionMode });
+      let staleTool: RunTool | undefined;
+      duringRun = async (tool, opened) => {
+        assert.ok(tool, `${sessionMode} run must expose automation_finish_self`);
+        assert.ok(opened.appendSystemPrompt?.some((p) => p.includes("automation_finish_self")));
+        staleTool = tool;
+        const res = (await tool.execute({ action: "delete", reason: "v2 shipped" })) as ToolResult;
+        assert.ok(!res.isError, res.text);
+      };
+      const run = await runOnce(job.id);
+      assert.equal(await storage.getJob(job.id), null);
+      assert.equal(run.status, "success");
+      assert.match(run.summary, /删除/);
+      assert.match(run.resultText ?? "", /v2 shipped/);
+      while (!pushed.some((e) => e.runId === run.id)) await new Promise((r) => setTimeout(r, 5));
+      assert.match(pushed.find((e) => e.runId === run.id)!.body, /v2 shipped/);
+
+      const late = (await staleTool!.execute({ action: "delete", reason: "again" })) as ToolResult;
+      assert.equal(late.isError, true, "tool must be inert once the run has ended");
+    }
+
+    // history_only (disables silentWhenIdle) + allowSelfDelete: no push notification, job deleted, assistantReply preserved.
+    const historyOnlyJob = await createJob("History Only Self Delete", {
+      allowSelfDelete: true,
+      notifyPolicy: "history_only",
+    });
+    assistantReplyText = "Detailed final report: v3 rollout verified across all regions.";
+    duringRun = async (tool) => {
+      const res = (await tool!.execute({ action: "delete", reason: "v3 rollout complete" })) as ToolResult;
+      assert.ok(!res.isError, res.text);
+    };
+    const historyOnlyRun = await runOnce(historyOnlyJob.id);
+    assistantReplyText = "done";
+    while (!dispatchedRuns.has(historyOnlyRun.id)) await new Promise((r) => setTimeout(r, 5));
+    assert.equal(await storage.getJob(historyOnlyJob.id), null);
+    assert.equal(historyOnlyRun.status, "success");
+    assert.match(historyOnlyRun.summary, /删除/);
+    assert.match(historyOnlyRun.resultText ?? "", /v3 rollout complete/);
+    assert.match(
+      historyOnlyRun.resultText ?? "",
+      /Detailed final report: v3 rollout verified across all regions\./,
+    );
+    assert.equal(
+      pushed.some((e) => e.runId === historyOnlyRun.id),
+      false,
+      "history_only job must not send push notification even after automation_finish_self",
+    );
+
+    // Repeated automation_finish_self calls in one run: pause twice keeps only the latest single pause entry.
+    const doublePauseJob = await createJob("Double Pause", { allowSelfDelete: true });
+    duringRun = async (tool) => {
+      const first = (await tool!.execute({ action: "pause", reason: "initial hesitation" })) as ToolResult;
+      assert.ok(!first.isError, first.text);
+      const second = (await tool!.execute({ action: "pause", reason: "confirmed pause" })) as ToolResult;
+      assert.ok(!second.isError, second.text);
+    };
+    const doublePauseRun = await runOnce(doublePauseJob.id);
+    assert.equal((await storage.getJob(doublePauseJob.id))?.enabled, false);
+    assert.equal(doublePauseRun.status, "success");
+    assert.match(doublePauseRun.summary, /暂停/);
+    assert.match(doublePauseRun.resultText ?? "", /confirmed pause/);
+    assert.doesNotMatch(doublePauseRun.resultText ?? "", /initial hesitation/);
+    assert.equal((doublePauseRun.resultText ?? "").match(/任务已由 Agent 暂停/g)?.length, 1);
+
+    // Repeated automation_finish_self calls in one run: pause followed by delete keeps only the decisive delete entry.
+    const pauseThenDeleteJob = await createJob("Pause Then Delete", { allowSelfDelete: true });
+    duringRun = async (tool) => {
+      const paused = (await tool!.execute({ action: "pause", reason: "temporary pause" })) as ToolResult;
+      assert.ok(!paused.isError, paused.text);
+      const deleted = (await tool!.execute({ action: "delete", reason: "confirmed permanently done" })) as ToolResult;
+      assert.ok(!deleted.isError, deleted.text);
+    };
+    const pauseThenDeleteRun = await runOnce(pauseThenDeleteJob.id);
+    assert.equal(await storage.getJob(pauseThenDeleteJob.id), null);
+    assert.equal(pauseThenDeleteRun.status, "success");
+    assert.match(pauseThenDeleteRun.summary, /删除/);
+    assert.match(pauseThenDeleteRun.resultText ?? "", /confirmed permanently done/);
+    assert.doesNotMatch(pauseThenDeleteRun.resultText ?? "", /temporary pause/);
+    assert.doesNotMatch(pauseThenDeleteRun.resultText ?? "", /任务已由 Agent 暂停/);
+    assert.equal((pauseThenDeleteRun.resultText ?? "").match(/任务已由 Agent 删除/g)?.length, 1);
+
+    // reuse_own second reused run + reopening bound persistent session outside an active run.
+    const reuseJob = await createJob("Reuse Second Run Retire", {
+      allowSelfDelete: true,
+      sessionMode: "reuse_own",
+    });
+    duringRun = async (tool) => {
+      assert.ok(tool, "first reuse_own run must expose automation_finish_self");
+    };
+    const reuseRun1 = await runOnce(reuseJob.id);
+    assert.equal(reuseRun1.skipReason, "silent_idle");
+    const boundAgentId = (await storage.getJob(reuseJob.id))?.persistentAgentId;
+    assert.ok(boundAgentId, "first reuse_own run must bind persistentAgentId");
+
+    // Reopen the bound persistent session when NO run is active (exercises `else if (options.service)` branch).
+    const idleOpened = await captured.hook!(
+      {
+        request: {
+          purpose: "interactive",
+          agentId: boundAgentId,
+          labels: {
+            [AUTOMATION_JOB_LABEL]: reuseJob.id,
+            [AUTOMATION_SESSION_MODE_LABEL]: "persistent",
+          },
+          tools: [],
+        },
+      },
+      { paseo: mockApi },
+    );
+    assert.ok(idleOpened, "idle persistent session reopen must inject run tools via options.service");
+    const idleFinishTool = idleOpened.tools.find((t) => t.name === "automation_finish_self");
+    assert.ok(idleFinishTool, "idle persistent session reopen must include automation_finish_self");
+    assert.ok(idleOpened.appendSystemPrompt?.some((p) => p.includes("automation_finish_self")));
+
+    const outsideRunRes = (await idleFinishTool.execute({
+      action: "delete",
+      reason: "should fail outside active run",
+    })) as ToolResult;
+    assert.equal(outsideRunRes.isError, true, "automation_finish_self must fail outside an active run");
+    assert.equal((await storage.getJob(reuseJob.id))?.enabled, true, "job must remain intact outside an active run");
+
+    // Second run reuses the bound persistent session via handle.run and retires the job.
+    let reusedRunCount = 0;
+    onReusedRun = async (agentId) => {
+      reusedRunCount += 1;
+      assert.equal(agentId, boundAgentId);
+      const res = (await idleFinishTool.execute({
+        action: "delete",
+        reason: "finished on second reused run",
+      })) as ToolResult;
+      assert.ok(!res.isError, res.text);
+      return "Reused run completed";
+    };
+    const reuseRun2 = await runOnce(reuseJob.id);
+    onReusedRun = null;
+    assert.equal(reusedRunCount, 1);
+    assert.equal(reuseRun2.agentId, boundAgentId);
+    assert.equal(await storage.getJob(reuseJob.id), null);
+    assert.equal(reuseRun2.status, "success");
+    assert.match(reuseRun2.summary, /删除/);
+    assert.match(reuseRun2.resultText ?? "", /finished on second reused run/);
+
+    // Pause keeps the job; a failing run still records why the job stopped.
+    const pausable = await createJob("Pause me", { allowSelfDelete: true });
+    agentFails = true;
+    duringRun = async (tool) => {
+      const res = (await tool!.execute({ action: "pause", reason: "looks finished" })) as ToolResult;
+      assert.ok(!res.isError, res.text);
+    };
+    const failed = await runOnce(pausable.id);
+    agentFails = false;
+    assert.equal((await storage.getJob(pausable.id))?.enabled, false);
+    assert.equal(failed.status, "failed");
+    assert.match(failed.error ?? "", /looks finished[\s\S]*provider exploded/);
+
+    // Permission revoked mid-run is honored.
+    const revoked = await createJob("Revoked", { allowSelfDelete: true });
+    duringRun = async (tool) => {
+      await service.updateJobFromFlat(revoked.id, { allowSelfDelete: false });
+      const res = (await tool!.execute({ action: "delete", reason: "nope" })) as ToolResult;
+      assert.equal(res.isError, true);
+    };
+    assert.equal((await runOnce(revoked.id)).skipReason, "silent_idle");
+    assert.ok(await storage.getJob(revoked.id));
+    assert.equal((await storage.getJob(bystander.id))?.enabled, true, "other jobs stay untouched");
+
+    // existing_agent never supports it — both flat updates and direct service.saveJob reject it.
+    await assert.rejects(
+      () => service.updateJobFromFlat(revoked.id, { sessionMode: "existing_agent", targetAgentId: "agent_x", allowSelfDelete: true }),
+      /allowSelfDelete/,
+    );
+    await assert.rejects(
+      () =>
+        service.saveJob({
+          name: "Direct Existing Agent Self Delete",
+          enabled: true,
+          mode: "agent",
+          schedule: { kind: "interval", minutes: 60 },
+          agent: {
+            prompt: "ping",
+            sessionMode: "existing_agent",
+            targetAgentId: "agent_x",
+            silentWhenIdle: false,
+            allowSelfDelete: true,
+            timeoutMs: 10_000,
+          },
+          notifyPolicy: "on_result",
+        }),
+      /existing_agent.*allowSelfDelete/,
+    );
+    await assert.rejects(
+      () =>
+        service.saveJob({
+          id: revoked.id,
+          name: revoked.name,
+          enabled: true,
+          mode: "agent",
+          schedule: revoked.schedule,
+          agent: {
+            prompt: "ping",
+            sessionMode: "existing_agent",
+            targetAgentId: "agent_x",
+            silentWhenIdle: false,
+            allowSelfDelete: true,
+            timeoutMs: 10_000,
+          },
+          notifyPolicy: "on_result",
+        }),
+      /existing_agent.*allowSelfDelete/,
+    );
+    await service.updateJobFromFlat(revoked.id, { allowSelfDelete: true });
+    const switched = await service.updateJobFromFlat(revoked.id, { sessionMode: "existing_agent", targetAgentId: "agent_x" });
+    assert.equal(switched.job.agent?.allowSelfDelete, undefined);
+
+    // Toggling it rebuilds a bound persistent session so its tool list refreshes.
+    assert.equal(hasPersistentSessionConfigChanged({ silentWhenIdle: true }, { silentWhenIdle: true, allowSelfDelete: true }), true);
+    await storage.flush();
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
