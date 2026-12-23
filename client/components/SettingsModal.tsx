@@ -38,6 +38,7 @@ interface SettingsFormState {
   provider: string;
   model: string;
   thinking: string;
+  modeId: string;
   catchUpMinutes: string;
   maxRunsPerJob: string;
   deletedJobRunRetentionDays: string;
@@ -58,6 +59,7 @@ const buildSettingsForm = (s: PluginSettings): SettingsFormState => ({
   provider: s.defaultAgent.provider,
   model: s.defaultAgent.model ?? "",
   thinking: s.defaultAgent.thinking ?? "",
+  modeId: s.defaultAgent.modeId ?? "",
   catchUpMinutes: String(s.catchUpWindowMinutes),
   maxRunsPerJob: String(s.maxRunsPerJob),
   deletedJobRunRetentionDays: String(s.deletedJobRunRetentionDays),
@@ -70,7 +72,7 @@ function isSettingsFormDirty(values: SettingsFormState, settings: PluginSettings
   return (
     values.exposeToAgents !== base.exposeToAgents ||
     values.paseoNotificationsEnabled !== base.paseoNotificationsEnabled ||
-    (["scriptsDir", "defaultTimeZone", "provider", "model", "thinking", "catchUpMinutes", "maxRunsPerJob", "deletedJobRunRetentionDays"] as const).some(
+    (["scriptsDir", "defaultTimeZone", "provider", "model", "thinking", "modeId", "catchUpMinutes", "maxRunsPerJob", "deletedJobRunRetentionDays"] as const).some(
       (k) => values[k].trim() !== base[k].trim(),
     )
   );
@@ -300,6 +302,7 @@ export function SettingsModal({
             provider: values.provider.trim(),
             model: values.model.trim() || undefined,
             thinking: values.thinking.trim() || undefined,
+            modeId: values.modeId.trim() || undefined,
           },
           catchUpWindowMinutes: catchUpCheck.value,
           maxRunsPerJob: maxRunsCheck.value,
@@ -510,6 +513,7 @@ export function SettingsModal({
                   provider={values.provider}
                   model={values.model}
                   thinking={values.thinking}
+                  modeId={values.modeId}
                   onChange={updateForm}
                   theme={theme}
                 />

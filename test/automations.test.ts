@@ -43,7 +43,10 @@ import {
   describeEffectiveAgentModel,
   formatProviderSpec,
   normalizeAgentModelFields,
+  resolveEffectiveAgentConfig,
+  resolveEffectiveModeId,
   resolvePaseoPrimaryTarget,
+  resolvePreferredUnattendedMode,
 } from "../shared/provider-models";
 import {
   automationsWatchSub,
@@ -8701,6 +8704,254 @@ test("automation_finish_self lets opted-in runs delete or pause only their own j
 
     // Toggling it rebuilds a bound persistent session so its tool list refreshes.
     assert.equal(hasPersistentSessionConfigChanged({ silentWhenIdle: true }, { silentWhenIdle: true, allowSelfDelete: true }), true);
+    await storage.flush();
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("interaction mode resolution defaults to Full/YOLO/unattended across providers and honors Settings overrides", async () => {
+  const antigravityModes = [
+    { id: "default", label: "Default" },
+    { id: "accept-edits", label: "Accept edits" },
+    { id: "auto", label: "Auto", isUnattended: false },
+    { id: "plan", label: "Plan" },
+    { id: "full-access", label: "Full access", isUnattended: true },
+  ];
+  const kimiModes = [
+    { id: "default", label: "Default" },
+    { id: "plan", label: "Plan" },
+    { id: "auto", label: "Auto" },
+    { id: "yolo", label: "YOLO" },
+  ];
+  const devinModes = [
+    { id: "accept-edits", label: "Code" },
+    { id: "smart", label: "Smart" },
+    { id: "plan", label: "Plan" },
+    { id: "bypass", label: "Bypass Permissions" },
+  ];
+
+  // Unit tests for preferred unattended mode & effective modeId resolution
+  assert.equal(resolvePreferredUnattendedMode(antigravityModes)?.id, "full-access");
+  assert.equal(resolvePreferredUnattendedMode(kimiModes)?.id, "yolo");
+  assert.equal(resolvePreferredUnattendedMode(devinModes)?.id, "bypass");
+  assert.equal(resolvePreferredUnattendedMode([{ id: "default", label: "Default" }, { id: "plan", label: "Plan" }]), null);
+  assert.equal(resolvePreferredUnattendedMode([]), null);
+
+  assert.equal(resolveEffectiveModeId(undefined, antigravityModes), "full-access");
+  assert.equal(resolveEffectiveModeId("plan", antigravityModes), "plan");
+  assert.equal(resolveEffectiveModeId("yolo", antigravityModes), "full-access");
+  assert.equal(resolveEffectiveModeId(undefined, kimiModes), "yolo");
+  assert.equal(resolveEffectiveModeId("full-access", kimiModes), "yolo");
+  assert.equal(resolveEffectiveModeId("auto", kimiModes), "auto");
+  assert.equal(resolveEffectiveModeId("full-access", []), "");
+  assert.equal(resolveEffectiveModeId("full-access", null), "full-access");
+  assert.equal(resolveEffectiveModeId(undefined, null), "");
+
+  // Global modeId inherits only when provider matches defaultAgent (including auto-following Paseo primary)
+  assert.equal(
+    resolveEffectiveAgentConfig(undefined, { provider: "antigravity", modeId: "plan" }).effectiveModeId,
+    "plan",
+  );
+  assert.equal(
+    resolveEffectiveAgentConfig({ provider: "kimi" }, { provider: "antigravity", modeId: "plan" }).effectiveModeId,
+    "",
+  );
+  assert.equal(
+    resolveEffectiveAgentConfig(
+      { provider: "antigravity", model: "gemini-4-neon" },
+      { provider: "", modeId: "plan" },
+      "antigravity",
+    ).effectiveModeId,
+    "plan",
+  );
+  assert.equal(
+    resolveEffectiveAgentConfig(
+      { provider: "kimi", model: "k2" },
+      { provider: "", modeId: "plan" },
+      "antigravity",
+    ).effectiveModeId,
+    "",
+  );
+  assert.equal(
+    resolveEffectiveAgentConfig(
+      { provider: "antigravity", model: "gemini-4-neon" },
+      { provider: "claude", modeId: "plan" },
+      "antigravity",
+    ).effectiveModeId,
+    "",
+  );
+
+  // End-to-end persistence via service.updateSettings and runner execution across providers
+  const tempDir = await mkdtemp(join(tmpdir(), "paseo-auto-mode-test-"));
+  try {
+    const storage = new AutomationStorage(tempDir);
+    await storage.init();
+
+    const createdConfigs: Array<{ provider: string; modeId?: string; thinkingOptionId?: string }> = [];
+    let listModesCalls = 0;
+
+    const mockApi = {
+      config: {
+        get: async () => ({
+          requestId: "req_mode",
+          config: { metadataGeneration: { providers: [{ provider: "antigravity" }] } },
+        }),
+      },
+      providers: {
+        snapshot: async () => ({
+          entries: [
+            {
+              provider: "antigravity",
+              label: "Antigravity",
+              status: "ready",
+              enabled: true,
+              models: [{ id: "gemini-4-neon", label: "Gemini 4 Neon", isDefault: true }],
+              modes: antigravityModes,
+            },
+            {
+              provider: "kimi",
+              label: "Kimi Code CLI",
+              status: "ready",
+              enabled: true,
+              models: [{ id: "k2", label: "K2", isDefault: true }],
+              // Omit modes from snapshot to verify listModes fallback even when provider+model are explicit
+            },
+            {
+              provider: "pi",
+              label: "Pi",
+              status: "ready",
+              enabled: true,
+              models: [{ id: "code", label: "Code", isDefault: true }],
+              modes: [],
+            },
+          ],
+        }),
+        listModes: async (provider: string) => {
+          listModesCalls += 1;
+          if (provider === "kimi") return { modes: kimiModes };
+          return { modes: [] };
+        },
+      },
+      workspaces: makeMockWorkspaces(
+        async (opts: { config: { provider: string; modeId?: string; thinkingOptionId?: string } }) => {
+          createdConfigs.push(opts.config);
+          return {
+            id: `agent_mode_${createdConfigs.length}`,
+            reload: async () => null,
+            waitForFinish: async () => ({ status: "idle", final: null, error: null, lastMessage: "ok" }),
+            timeline: { refetch: async () => ({ entries: [] }) },
+          };
+        },
+      ),
+    } as unknown as PaseoApi;
+
+    const connection = new DaemonConnectionManager();
+    connection.attach(mockApi);
+    const runner = new AutomationRunner(
+      storage,
+      connection,
+      new AutomationAgentTools(),
+      new DefaultNotificationDispatcher(),
+      () => {},
+    );
+    const scheduler = new AutomationScheduler(storage, runner);
+    const service = new AutomationService({
+      storage,
+      runner,
+      scheduler,
+      connection,
+      notifier: new DefaultNotificationDispatcher(),
+      notifySubscribers: () => {},
+    });
+
+    // 1. Default settings (modeId unset) -> auto-resolves Antigravity to "full-access" and logs Mode header
+    const agJob = await storage.saveJob({
+      name: "Auto Antigravity Mode",
+      enabled: true,
+      mode: "agent",
+      schedule: { kind: "interval", minutes: 60 },
+      agent: { cwd: tempDir, prompt: "check", silentWhenIdle: false, timeoutMs: 10_000 },
+      notifyPolicy: "history_only",
+    });
+    const run1 = await scheduler.runJobNow(agJob);
+    const final1 = await waitForRunCompletion(storage, agJob.id, run1.id);
+    assert.equal(final1.status, "success");
+    assert.deepEqual(createdConfigs[0], { provider: "antigravity/gemini-4-neon", modeId: "full-access" });
+    const log1 = await storage.readRunLog(run1.id);
+    assert.match(log1.content, /^Mode: full-access$/m);
+
+    // 2. Explicit global modeId saved via service.updateSettings (trimmed) is passed through
+    const currentSettings = await service.getSettings();
+    const savedSettings = await service.updateSettings({
+      ...currentSettings,
+      defaultAgent: { provider: "antigravity", model: "gemini-4-neon", modeId: "  plan  " },
+    });
+    assert.equal(savedSettings.defaultAgent.modeId, "plan");
+    const run2 = await scheduler.runJobNow(agJob);
+    await waitForRunCompletion(storage, agJob.id, run2.id);
+    assert.deepEqual(createdConfigs[1], { provider: "antigravity/gemini-4-neon", modeId: "plan" });
+
+    // 3. Cross-provider job (explicit kimi/k2) ignores antigravity's "plan", probes listModes, and picks "yolo"
+    const kimiJob = await storage.saveJob({
+      name: "Kimi YOLO Job",
+      enabled: true,
+      mode: "agent",
+      schedule: { kind: "interval", minutes: 60 },
+      agent: { provider: "kimi", model: "k2", cwd: tempDir, prompt: "check", silentWhenIdle: false, timeoutMs: 10_000 },
+      notifyPolicy: "history_only",
+    });
+    const run3 = await scheduler.runJobNow(kimiJob);
+    await waitForRunCompletion(storage, kimiJob.id, run3.id);
+    assert.equal(listModesCalls >= 1, true, "runner should fall back to listModes when snapshot omits modes");
+    assert.deepEqual(createdConfigs[2], { provider: "kimi/k2", modeId: "yolo" });
+
+    // 4. Auto-following global provider (provider: "") with explicit modeId ("plan"):
+    //    - Job targeting the same provider as Paseo primary (antigravity/gemini-4-neon) inherits "plan"
+    //    - Job targeting a different provider (kimi/k2) ignores "plan" and auto-selects "yolo"
+    await service.updateSettings({
+      ...savedSettings,
+      defaultAgent: { provider: "", modeId: "plan" },
+    });
+    const explicitPrimaryProviderJob = await storage.saveJob({
+      name: "Explicit Same Primary Provider Model",
+      enabled: true,
+      mode: "agent",
+      schedule: { kind: "interval", minutes: 60 },
+      agent: {
+        provider: "antigravity",
+        model: "gemini-4-neon",
+        cwd: tempDir,
+        prompt: "check",
+        silentWhenIdle: false,
+        timeoutMs: 10_000,
+      },
+      notifyPolicy: "history_only",
+    });
+    const run4 = await scheduler.runJobNow(explicitPrimaryProviderJob);
+    await waitForRunCompletion(storage, explicitPrimaryProviderJob.id, run4.id);
+    assert.deepEqual(createdConfigs[3], { provider: "antigravity/gemini-4-neon", modeId: "plan" });
+
+    const run5 = await scheduler.runJobNow(kimiJob);
+    await waitForRunCompletion(storage, kimiJob.id, run5.id);
+    assert.deepEqual(createdConfigs[4], { provider: "kimi/k2", modeId: "yolo" });
+
+    // 5. Stale unsupported modeId on Pi (modes: []) omits modeId cleanly; whitespace modeId resets to undefined
+    await service.updateSettings({
+      ...savedSettings,
+      defaultAgent: { provider: "pi", model: "code", modeId: "full-access" },
+    });
+    const run6 = await scheduler.runJobNow(agJob);
+    await waitForRunCompletion(storage, agJob.id, run6.id);
+    assert.deepEqual(createdConfigs[5], { provider: "pi/code" });
+
+    const cleared = await service.updateSettings({
+      ...savedSettings,
+      defaultAgent: { provider: "", modeId: "   " },
+    });
+    assert.equal(cleared.defaultAgent.modeId, undefined);
+
+    await connection.stop();
     await storage.flush();
   } finally {
     await rm(tempDir, { recursive: true, force: true });

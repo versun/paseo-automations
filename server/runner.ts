@@ -10,10 +10,12 @@ import {
   formatProviderSpec,
   normalizeAgentModelFields,
   resolveEffectiveAgentConfig,
+  resolveEffectiveModeId,
   resolvePaseoPrimaryTarget,
   resolveProviderDefaultModel,
   supportsThinkingOption,
   type ProviderCatalogEntry,
+  type ProviderModeOption,
   type ProviderModelOption,
 } from "../shared/provider-models";
 import { isSameScheduleRule } from "../shared/schedule-time";
@@ -283,17 +285,21 @@ async function resolveAgentProviderSpec(
   requestedProvider: string,
   requestedModel: string,
   hasThinking: boolean,
-): Promise<{ providerSpec: string; modelMeta: ProviderModelOption | null }> {
+  resolvePrimaryProvider = false,
+): Promise<{
+  providerSpec: string;
+  primaryProvider: string | null;
+  modelMeta: ProviderModelOption | null;
+  modes: readonly ProviderModeOption[] | null;
+}> {
   const normalized = normalizeAgentModelFields(requestedProvider, requestedModel);
   const trimmedProvider = normalized.provider ?? "";
   const trimmedModel = normalized.model ?? "";
-  if (trimmedProvider && trimmedModel && !hasThinking) {
-    return { providerSpec: formatProviderSpec(trimmedProvider, trimmedModel), modelMeta: null };
-  }
+  const needPrimary = !trimmedProvider || resolvePrimaryProvider;
 
   const [snapshot, daemonConfig] = await Promise.all([
     paseo.providers?.snapshot?.().catch(() => null) ?? Promise.resolve(null),
-    !trimmedProvider ? (paseo.config?.get?.().catch(() => null) ?? Promise.resolve(null)) : Promise.resolve(null),
+    needPrimary ? (paseo.config?.get?.().catch(() => null) ?? Promise.resolve(null)) : Promise.resolve(null),
   ]);
   let entries: readonly ProviderCatalogEntry[] = (snapshot?.entries as readonly ProviderCatalogEntry[] | undefined) ?? [];
   const preferredProviders = extractPreferredProviders(daemonConfig);
@@ -306,21 +312,26 @@ async function resolveAgentProviderSpec(
     const needsWait =
       Boolean(trimmedProvider && (!reqEntry || reqEntry.status === "loading")) ||
       preferredProviders.some((p) => entries.some((e) => e.provider === p && e.status === "loading")) ||
-      (!trimmedProvider && resolvePaseoPrimaryTarget(entries, preferredProviders) === null);
+      (needPrimary && resolvePaseoPrimaryTarget(entries, preferredProviders) === null);
     if (needsWait) entries = await refreshProviderEntries(paseo, entries);
   }
+
+  let primary: ReturnType<typeof resolvePaseoPrimaryTarget> = null;
+  if (needPrimary) {
+    primary = resolvePaseoPrimaryTarget(entries, preferredProviders);
+    if (!primary) {
+      const probed = await probePrimaryViaListModels(paseo, entries, preferredProviders);
+      primary = probed.primary;
+      entries = probed.entries;
+    }
+  }
+  const primaryProvider = primary?.provider ?? null;
 
   let effectiveProvider = trimmedProvider;
   let resolvedModelId = trimmedModel;
   let modelMeta: ProviderModelOption | null = null;
 
   if (!effectiveProvider) {
-    let primary = resolvePaseoPrimaryTarget(entries, preferredProviders);
-    if (!primary) {
-      const probed = await probePrimaryViaListModels(paseo, entries, preferredProviders);
-      primary = probed.primary;
-      entries = probed.entries;
-    }
     if (!primary) {
       throw new Error("未能从 Paseo 获取可用主模型，请检查 Paseo Provider 配置或在 Automations 设置中手动选择模型。");
     }
@@ -350,7 +361,16 @@ async function resolveAgentProviderSpec(
     const listed = await paseo.providers.listModels(effectiveProvider).catch(() => null);
     modelMeta = (listed?.models as readonly ProviderModelOption[] | undefined)?.find((m) => m.id === resolvedModelId) ?? null;
   }
-  return { providerSpec: formatProviderSpec(effectiveProvider, resolvedModelId), modelMeta };
+
+  let modes: readonly ProviderModeOption[] | null = Array.isArray(entry?.modes) ? entry.modes : null;
+  if ((!modes || modes.length === 0) && typeof paseo.providers?.listModes === "function") {
+    const listedModes = await paseo.providers.listModes(effectiveProvider).catch(() => null);
+    if (Array.isArray(listedModes?.modes)) {
+      modes = listedModes.modes as readonly ProviderModeOption[];
+    }
+  }
+
+  return { providerSpec: formatProviderSpec(effectiveProvider, resolvedModelId), primaryProvider, modelMeta, modes };
 }
 
 interface TimelineEntryLike { item?: unknown; turnId?: unknown; seq?: unknown; seqStart?: unknown; seqEnd?: unknown }
@@ -939,6 +959,7 @@ export class AutomationRunner {
         reusedSession: boolean;
         sessionFallbackNote: string;
         providerLabel: string;
+        effectiveModeId: string;
         effectiveCwdLog: string;
         timelineBaseline: TimelineBaseline | null;
       }
@@ -975,6 +996,7 @@ export class AutomationRunner {
         reusedSession: true,
         sessionFallbackNote: "",
         providerLabel: agentInfo.model ? `${agentInfo.provider}/${agentInfo.model}` : agentInfo.provider,
+        effectiveModeId: "",
         effectiveCwdLog: agentInfo.cwd || agentCwd,
         timelineBaseline: baseline,
       };
@@ -1039,18 +1061,31 @@ export class AutomationRunner {
     }
 
     // Create a fresh background workspace + non-background primary agent.
-    const agentConfig = resolveEffectiveAgentConfig(spec, settings.defaultAgent);
+    const initialAgentConfig = resolveEffectiveAgentConfig(spec, settings.defaultAgent);
+    const needPrimaryProvider =
+      !initialAgentConfig.settingsProvider &&
+      Boolean(initialAgentConfig.jobProvider) &&
+      Boolean(settings.defaultAgent.modeId?.trim() || (!spec.thinking?.trim() && settings.defaultAgent.thinking?.trim()));
+    const mayUseThinking = Boolean(
+      initialAgentConfig.effectiveThinking ||
+        (!spec.thinking?.trim() && !initialAgentConfig.settingsProvider && settings.defaultAgent.thinking?.trim()),
+    );
     let workspaceHandle: PaseoWorkspaceHandle | null = null;
     try {
       const resolved = await resolveAgentProviderSpec(
         lease.paseo,
-        agentConfig.effectiveProvider,
-        agentConfig.effectiveModel,
-        Boolean(agentConfig.effectiveThinking),
+        initialAgentConfig.effectiveProvider,
+        initialAgentConfig.effectiveModel,
+        mayUseThinking,
+        needPrimaryProvider,
       );
+      const agentConfig = resolved.primaryProvider
+        ? resolveEffectiveAgentConfig(spec, settings.defaultAgent, resolved.primaryProvider)
+        : initialAgentConfig;
       const thinking = agentConfig.effectiveThinking;
       const thinkingOptionId =
         thinking && (!resolved.modelMeta || supportsThinkingOption(resolved.modelMeta, thinking)) ? thinking : "";
+      const modeId = resolveEffectiveModeId(agentConfig.effectiveModeId, resolved.modes);
       if (execState.cancelled) return { outcome: await cancel() };
 
       const sessionTitle = slicePrefixSafe(`[Automation] ${job.name}`, 200);
@@ -1076,7 +1111,11 @@ export class AutomationRunner {
           selfFinishJobId: resolveEffectiveAllowSelfDelete(job) ? job.id : undefined,
         });
         agentHandle = await workspaceHandle.agents.create({
-          config: { provider: resolved.providerSpec, ...(thinkingOptionId ? { thinkingOptionId } : {}) },
+          config: {
+            provider: resolved.providerSpec,
+            ...(modeId ? { modeId } : {}),
+            ...(thinkingOptionId ? { thinkingOptionId } : {}),
+          },
           title: sessionTitle,
           prompt: finalPrompt,
           labels: agentLabels,
@@ -1094,6 +1133,7 @@ export class AutomationRunner {
         reusedSession: false,
         sessionFallbackNote,
         providerLabel: resolved.providerSpec,
+        effectiveModeId: modeId,
         effectiveCwdLog: agentCwd,
         timelineBaseline: null,
       };
@@ -1216,7 +1256,16 @@ export class AutomationRunner {
       });
       if (session.outcome) return session.outcome;
 
-      const { handle, workspaceHandle, reusedSession, sessionFallbackNote, providerLabel, effectiveCwdLog, timelineBaseline } = session;
+      const {
+        handle,
+        workspaceHandle,
+        reusedSession,
+        sessionFallbackNote,
+        providerLabel,
+        effectiveModeId,
+        effectiveCwdLog,
+        timelineBaseline,
+      } = session;
       if (!reusedSession) handleRef.current = handle;
 
       const discardSession = async (cancelBase: AutomationRun, archiveWorkspace: boolean) => {
@@ -1304,6 +1353,7 @@ export class AutomationRunner {
           ...(sessionFallbackNote ? [`SessionNote: ${sessionFallbackNote}`] : []),
           `AgentId: ${handle.id}`,
           `Provider: ${providerLabel}`,
+          ...(effectiveModeId ? [`Mode: ${effectiveModeId}`] : []),
           `CWD: ${effectiveCwdLog}`,
           `SilentWhenIdle: ${effectiveSilentWhenIdle}`,
         ],

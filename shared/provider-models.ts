@@ -2,12 +2,18 @@ import { isZhLocale } from "./schedule-time";
 import type { AgentExecution, PluginSettings } from "./schema";
 
 export interface ProviderThinkingOption { id: string; label: string; description?: string; isDefault?: boolean }
+export interface ProviderModeOption {
+  id: string; label: string; description?: string; isUnattended?: boolean;
+}
 export interface ProviderModelOption {
   id: string; label: string; description?: string; isDefault?: boolean; isSelectable?: boolean;
   thinkingOptions?: readonly ProviderThinkingOption[]; defaultThinkingOptionId?: string;
 }
 export interface ProviderCatalogEntry {
-  provider: string; label?: string; status?: string; enabled?: boolean; models?: readonly ProviderModelOption[];
+  provider: string; label?: string; status?: string; enabled?: boolean;
+  models?: readonly ProviderModelOption[];
+  modes?: readonly ProviderModeOption[];
+  defaultModeId?: string | null;
 }
 export interface ResolvedModelTarget {
   provider: string; providerLabel: string; model: ProviderModelOption; modelId: string; modelLabel: string;
@@ -15,6 +21,7 @@ export interface ResolvedModelTarget {
 export interface EffectiveAgentConfig {
   jobProvider: string; settingsProvider: string; effectiveProvider: string; inheritsDefaultProvider: boolean;
   effectiveModel: string; effectiveThinking: string; thinkingInherited: boolean;
+  effectiveModeId: string; modeInherited: boolean;
 }
 
 export const FALLBACK_THINKING_OPTIONS: readonly ProviderThinkingOption[] = [
@@ -52,17 +59,20 @@ export function normalizeAgentModelFields(rawProvider?: string, rawModel?: strin
 export function resolveEffectiveAgentConfig(
   jobAgent: Pick<AgentExecution, "provider" | "model" | "thinking"> | undefined,
   defaultAgent: PluginSettings["defaultAgent"],
+  primaryProvider?: string,
 ): EffectiveAgentConfig {
   const nj = normalizeAgentModelFields(jobAgent?.provider, jobAgent?.model);
   const nd = normalizeAgentModelFields(defaultAgent.provider, defaultAgent.model);
   const jobProvider = nj.provider ?? "";
   const settingsProvider = nd.provider ?? "";
+  const resolvedDefaultProvider = settingsProvider || primaryProvider?.trim() || "";
   const effectiveProvider = jobProvider || settingsProvider;
-  const inheritsDefaultProvider = !jobProvider || jobProvider === settingsProvider;
+  const inheritsDefaultProvider = !jobProvider || jobProvider === resolvedDefaultProvider;
   const effectiveModel =
     normalizeAgentModelFields(effectiveProvider || undefined, (nj.model ?? "") || (inheritsDefaultProvider ? nd.model ?? "" : "")).model ?? "";
   const jobThinking = jobAgent?.thinking?.trim() || "";
   const settingsThinking = inheritsDefaultProvider ? defaultAgent.thinking?.trim() || "" : "";
+  const settingsModeId = inheritsDefaultProvider ? defaultAgent.modeId?.trim() || "" : "";
   return {
     jobProvider,
     settingsProvider,
@@ -71,7 +81,58 @@ export function resolveEffectiveAgentConfig(
     effectiveModel,
     effectiveThinking: jobThinking || settingsThinking,
     thinkingInherited: !jobThinking && Boolean(settingsThinking),
+    effectiveModeId: settingsModeId,
+    modeInherited: Boolean(settingsModeId),
   };
+}
+
+const FULL_OR_YOLO_ID_RE = /^(?:full(?:[-_]?access)?|yolo)$/i;
+const FULL_OR_YOLO_LABEL_RE = /\b(?:full[-_\s]?access|yolo)\b/i;
+const BYPASS_ID_RE = /^(?:bypass(?:[-_]?permissions)?|dont[-_]?ask|dangerously[-_]?skip[-_]?permissions|unattended)$/i;
+const BYPASS_LABEL_RE = /\b(?:bypass(?:\s+permissions)?|unattended|auto[-_\s]?accept)\b/i;
+
+export const supportsModeOption = (
+  modes: readonly ProviderModeOption[] | null | undefined,
+  modeId: string,
+) => Boolean(modeId.trim() && modes && modes.some((m) => m.id === modeId.trim()));
+
+export const getModeDisplayLabel = (
+  mode: Pick<ProviderModeOption, "id" | "label"> | null | undefined,
+  fallback = "",
+) => mode?.label?.trim() || mode?.id || fallback;
+
+export function resolvePreferredUnattendedMode(
+  modes: readonly ProviderModeOption[] | null | undefined,
+): ProviderModeOption | null {
+  if (!modes || modes.length === 0) return null;
+  const unattended = modes.filter((m) => m.isUnattended === true);
+  if (unattended.length > 0) {
+    return (
+      unattended.find((m) => FULL_OR_YOLO_ID_RE.test(m.id.trim()) || FULL_OR_YOLO_LABEL_RE.test(m.label)) ??
+      unattended[0]!
+    );
+  }
+  const candidates = modes.filter((m) => m.isUnattended !== false);
+  return (
+    candidates.find((m) => FULL_OR_YOLO_ID_RE.test(m.id.trim())) ??
+    candidates.find((m) => FULL_OR_YOLO_LABEL_RE.test(m.label)) ??
+    candidates.find((m) => BYPASS_ID_RE.test(m.id.trim())) ??
+    candidates.find((m) => BYPASS_LABEL_RE.test(m.label)) ??
+    null
+  );
+}
+
+export function resolveEffectiveModeId(
+  requestedModeId: string | undefined,
+  modes: readonly ProviderModeOption[] | null | undefined,
+): string {
+  const explicit = requestedModeId?.trim() || "";
+  if (modes && modes.length > 0) {
+    if (explicit && supportsModeOption(modes, explicit)) return explicit;
+    return resolvePreferredUnattendedMode(modes)?.id ?? "";
+  }
+  if (Array.isArray(modes)) return "";
+  return explicit;
 }
 
 export const supportsThinkingOption = (
@@ -133,7 +194,7 @@ export function describeEffectiveAgentModel(
 ): string {
   const zh = isZhLocale(locale);
   const primary = resolvePaseoPrimaryTarget(entries, preferredProviders);
-  const config = resolveEffectiveAgentConfig(jobAgent, defaultAgent);
+  const config = resolveEffectiveAgentConfig(jobAgent, defaultAgent, primary?.provider);
   const effectiveProvider = config.effectiveProvider || primary?.provider || "";
   const providerEntry = entries.find((e) => e.provider === effectiveProvider);
   const explicitModel = config.effectiveModel;

@@ -7,15 +7,18 @@ import {
   FALLBACK_THINKING_OPTIONS,
   describeEffectiveAgentModel,
   extractPreferredProviders,
+  getModeDisplayLabel,
   getModelDisplayLabel,
   getProviderDisplayLabel,
   getSelectableModels,
   normalizeAgentModelFields,
   resolveEffectiveAgentConfig,
   resolvePaseoPrimaryTarget,
+  resolvePreferredUnattendedMode,
   resolveProviderDefaultModel,
   supportsThinkingOption,
   type ProviderCatalogEntry,
+  type ProviderModeOption,
 } from "../../shared/provider-models";
 import type { PluginSettings } from "../../shared/schema";
 import { useAppTranslation } from "../messages";
@@ -23,6 +26,7 @@ import { FormSelect } from "./primitives";
 
 const NO_ENTRIES: readonly ProviderCatalogEntry[] = [];
 const NO_PREFERRED: readonly string[] = [];
+const NO_MODES: readonly ProviderModeOption[] = [];
 
 export interface PaseoProviderCatalog {
   entries: readonly ProviderCatalogEntry[];
@@ -84,6 +88,7 @@ export function AgentModelPicker({
   provider,
   model,
   thinking,
+  modeId,
   defaultAgent,
   onChange,
   theme,
@@ -95,28 +100,65 @@ export function AgentModelPicker({
   provider: string;
   model: string;
   thinking: string;
+  modeId?: string;
   defaultAgent?: PluginSettings["defaultAgent"];
-  onChange: (next: { provider: string; model: string; thinking: string }) => void;
+  onChange: (next: { provider: string; model: string; thinking: string; modeId?: string }) => void;
   theme: PluginTheme;
   compact?: boolean;
 }) {
   const { t, locale } = useAppTranslation();
+  const paseo = usePaseo();
   const catalog = usePaseoProviderCatalog(hostId, open);
+  const showModePicker = scope === "global" || modeId !== undefined;
   const enabledEntries = useMemo(() => catalog.entries.filter((e) => e.enabled !== false), [catalog.entries]);
   const inheritedConfig = useMemo(
-    () => resolveEffectiveAgentConfig({ provider, model: "", thinking: "" }, scope === "job" ? (defaultAgent ?? { provider: "" }) : { provider: "" }),
-    [provider, scope, defaultAgent],
+    () =>
+      resolveEffectiveAgentConfig(
+        { provider, model: "", thinking: "" },
+        scope === "job" ? (defaultAgent ?? { provider: "" }) : { provider: "" },
+        catalog.primaryTarget?.provider,
+      ),
+    [provider, scope, defaultAgent, catalog.primaryTarget?.provider],
   );
   const normalized = useMemo(() => normalizeAgentModelFields(provider, model), [provider, model]);
   const trimmedProvider = normalized.provider ?? "";
   const trimmedModel = normalized.model ?? "";
   const trimmedThinking = thinking.trim();
+  const trimmedModeId = (modeId ?? "").trim();
 
   const effectiveProviderId = inheritedConfig.effectiveProvider || catalog.primaryTarget?.provider || "";
   const effectiveEntry = useMemo(
     () => catalog.entries.find((e) => e.provider === effectiveProviderId) ?? null,
     [catalog.entries, effectiveProviderId],
   );
+  const snapshotModes = effectiveEntry?.modes;
+  const hasSnapshotModes = Boolean(snapshotModes && snapshotModes.length > 0);
+  const shouldFetchModesFallback =
+    showModePicker &&
+    open &&
+    Boolean(effectiveProviderId) &&
+    !hasSnapshotModes &&
+    typeof paseo.providers?.listModes === "function";
+  const modesFallbackQuery = useQuery({
+    queryKey: ["automations", "paseo-provider-modes", hostId, effectiveProviderId] as const,
+    enabled: shouldFetchModesFallback,
+    staleTime: 60_000,
+    queryFn: async () => {
+      const res = await paseo.providers.listModes(effectiveProviderId);
+      return (res?.modes as readonly ProviderModeOption[] | undefined) ?? [];
+    },
+  });
+  const effectiveModes = hasSnapshotModes ? snapshotModes! : (modesFallbackQuery.data ?? snapshotModes ?? NO_MODES);
+  const modesKnown =
+    hasSnapshotModes ||
+    (shouldFetchModesFallback
+      ? modesFallbackQuery.data !== undefined || modesFallbackQuery.isError
+      : snapshotModes !== undefined);
+  const preferredUnattendedMode = useMemo(() => resolvePreferredUnattendedMode(effectiveModes), [effectiveModes]);
+  const providerDefaultMode = useMemo(() => {
+    const defId = effectiveEntry?.defaultModeId?.trim();
+    return defId ? effectiveModes.find((m) => m.id === defId) ?? null : null;
+  }, [effectiveEntry?.defaultModeId, effectiveModes]);
   const selectableModels = useMemo(() => getSelectableModels(effectiveEntry), [effectiveEntry]);
   const providerDefaultModel = useMemo(() => resolveProviderDefaultModel(effectiveEntry?.models), [effectiveEntry]);
 
@@ -222,13 +264,51 @@ export function AgentModelPicker({
     return opts;
   }, [inheritedConfig.effectiveThinking, activeModelObj, catalog.entries.length, trimmedThinking, t]);
 
-  const [openField, setOpenField] = useState<"provider" | "model" | "thinking" | null>(null);
+  const modeOptions = useMemo(() => {
+    const defaultLabel = preferredUnattendedMode
+      ? t("modelPicker.autoModeWithTarget", { mode: getModeDisplayLabel(preferredUnattendedMode) })
+      : providerDefaultMode
+        ? t("modelPicker.followProviderDefaultModeWithName", { mode: getModeDisplayLabel(providerDefaultMode) })
+        : modesKnown && effectiveModes.length === 0
+          ? t("modelPicker.autoModeNone")
+          : t("modelPicker.autoMode");
+
+    const labelCounts = new Map<string, number>();
+    for (const m of effectiveModes) {
+      const lbl = getModeDisplayLabel(m);
+      labelCounts.set(lbl, (labelCounts.get(lbl) ?? 0) + 1);
+    }
+    const opts = [
+      { label: defaultLabel, value: "" },
+      ...effectiveModes.map((m) => {
+        const base = getModeDisplayLabel(m);
+        const disambiguated = (labelCounts.get(base) ?? 0) > 1 ? `${base} (${m.id})` : base;
+        return {
+          value: m.id,
+          label:
+            preferredUnattendedMode?.id === m.id
+              ? t("modelPicker.modeRecommendedSuffix", { label: disambiguated })
+              : disambiguated,
+        };
+      }),
+    ];
+    if (trimmedModeId && !opts.some((o) => o.value === trimmedModeId)) {
+      opts.push({ value: trimmedModeId, label: t("modelPicker.unavailable", { name: trimmedModeId }) });
+    }
+    return opts;
+  }, [preferredUnattendedMode, providerDefaultMode, modesKnown, effectiveModes, trimmedModeId, t]);
+
+  const [openField, setOpenField] = useState<"provider" | "model" | "thinking" | "mode" | null>(null);
   useEffect(() => {
     if (!open) setOpenField(null);
   }, [open]);
 
-  const labelProps = (key: "modelPicker.providerLabel" | "modelPicker.modelLabel" | "modelPicker.thinkingLabel") =>
-    compact ? { inlineLabel: t(key) } : { label: t(key) };
+  const labelProps = (
+    key: "modelPicker.providerLabel" | "modelPicker.modelLabel" | "modelPicker.thinkingLabel" | "modelPicker.modeLabel",
+  ) => (compact ? { inlineLabel: t(key) } : { label: t(key) });
+
+  const emitChange = (next: { provider: string; model: string; thinking: string; modeId?: string }) =>
+    onChange(showModePicker ? { ...next, modeId: next.modeId ?? trimmedModeId } : next);
 
   return (
     <View style={{ gap: compact ? 8 : 10 }}>
@@ -241,7 +321,7 @@ export function AgentModelPicker({
         onToggle={() => setOpenField((c) => (c === "provider" ? null : "provider"))}
         onValueChange={(nextProvider) => {
           setOpenField(null);
-          onChange({ provider: nextProvider, model: "", thinking: "" });
+          emitChange({ provider: nextProvider, model: "", thinking: "", modeId: "" });
         }}
         theme={theme}
       />
@@ -260,7 +340,7 @@ export function AgentModelPicker({
             ? selectableModels.find((m) => m.id === nextModel) ?? null
             : inheritedModelObj;
           const keepThinking = !trimmedThinking || !targetModelObj || supportsThinkingOption(targetModelObj, trimmedThinking);
-          onChange({ provider: nextProvider, model: nextModel, thinking: keepThinking ? trimmedThinking : "" });
+          emitChange({ provider: nextProvider, model: nextModel, thinking: keepThinking ? trimmedThinking : "" });
         }}
         theme={theme}
       />
@@ -275,7 +355,23 @@ export function AgentModelPicker({
           onToggle={() => setOpenField((c) => (c === "thinking" ? null : "thinking"))}
           onValueChange={(nextThinking) => {
             setOpenField(null);
-            onChange({ provider: trimmedProvider, model: trimmedModel, thinking: nextThinking });
+            emitChange({ provider: trimmedProvider, model: trimmedModel, thinking: nextThinking });
+          }}
+          theme={theme}
+        />
+      ) : null}
+
+      {showModePicker ? (
+        <FormSelect
+          {...labelProps("modelPicker.modeLabel")}
+          compact={compact}
+          value={trimmedModeId}
+          options={modeOptions}
+          expanded={openField === "mode"}
+          onToggle={() => setOpenField((c) => (c === "mode" ? null : "mode"))}
+          onValueChange={(nextModeId) => {
+            setOpenField(null);
+            emitChange({ provider: trimmedProvider, model: trimmedModel, thinking: trimmedThinking, modeId: nextModeId });
           }}
           theme={theme}
         />
