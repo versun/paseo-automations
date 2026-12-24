@@ -170,7 +170,6 @@ export async function fetchTriggerJson<T>(options: {
     controller.abort();
     rejectTimeout?.(new Error(`Request timed out after ${timeoutMs}ms`));
   }, timeoutMs);
-  timeoutId.unref?.();
 
   const withTimeout = <R>(p: Promise<R>) => Promise.race([p, timeoutPromise]);
 
