@@ -4,6 +4,15 @@
 
 **为 [Paseo](https://paseo.sh) 提供本地定时脚本、AI Agent 任务与仓库事件触发。** 在一个 Things 风格的安静工作区中统一管理 cron / interval / 单次提醒，以及 GitHub、Gitea、GitLab 事件驱动的任务——零 token 脚本、前置门禁的 Agent 任务、完整的运行历史。
 
+<p align="center">
+  <img src="assets/promo/zh-CN/01-workspace.png" alt="自动化任务今日工作区：定时脚本与 Agent 任务统一管理" width="49%" />
+  <img src="assets/promo/zh-CN/02-triggers.png" alt="GitHub、Gitea、GitLab 仓库事件触发" width="49%" />
+</p>
+<p align="center">
+  <img src="assets/promo/zh-CN/03-history.png" alt="运行历史：原始日志、未读红点与 Paseo 会话直达" width="49%" />
+  <img src="assets/promo/zh-CN/04-scheduler.png" alt="AI 对话管理与一键接管默认调度器" width="49%" />
+</p>
+
 ## 安装
 
 需要 Paseo `>= 0.18.0`，且 daemon 已启用插件：

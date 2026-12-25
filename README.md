@@ -5,11 +5,12 @@
 Local scheduled scripts, AI agent tasks, and repository event triggers for [Paseo](https://paseo.sh).
 
 <p align="center">
-  <img src="assets/today-workspace.png" alt="Automations Today view with due and completed jobs plus inline editing" width="100%" />
+  <img src="assets/promo/01-workspace.png" alt="Automations Today workspace with scheduled scripts and AI agents" width="49%" />
+  <img src="assets/promo/02-triggers.png" alt="GitHub, Gitea, and GitLab repository event triggers" width="49%" />
 </p>
 <p align="center">
-  <img src="assets/event-triggers.png" alt="All jobs view with script, agent, and GitHub/Gitea/GitLab event jobs" width="49%" />
-  <img src="assets/run-history.png" alt="History view with run outcomes, event origins, and logs" width="49%" />
+  <img src="assets/promo/03-history.png" alt="Run history with outcomes, raw logs, unread badge, and Paseo sessions" width="49%" />
+  <img src="assets/promo/04-scheduler.png" alt="AI chat management and one-click default scheduler takeover" width="49%" />
 </p>
 
 ## Install

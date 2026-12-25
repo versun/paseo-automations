@@ -7,19 +7,19 @@
       "name": "自动化任务",
       "description": "在一个安静的工作区中统一管理本地定时脚本与 Agent 任务，以及 GitHub、Gitea、GitLab 事件触发。",
       "media": [
-        "assets/today-workspace-zh-CN.png",
-        "assets/event-triggers-zh-CN.png",
-        "assets/run-history-zh-CN.png",
-        "assets/settings-scheduler-zh-CN.png"
+        "assets/promo/zh-CN/01-workspace.png",
+        "assets/promo/zh-CN/02-triggers.png",
+        "assets/promo/zh-CN/03-history.png",
+        "assets/promo/zh-CN/04-scheduler.png"
       ]
     }
   },
   "icon": "assets/icon.png",
   "media": [
-    "assets/today-workspace.png",
-    "assets/event-triggers.png",
-    "assets/run-history.png",
-    "assets/settings-scheduler.png"
+    "assets/promo/01-workspace.png",
+    "assets/promo/02-triggers.png",
+    "assets/promo/03-history.png",
+    "assets/promo/04-scheduler.png"
   ],
   "build": [["npm", "ci", "--omit=dev", "--ignore-scripts"]],
   "requirements": {
