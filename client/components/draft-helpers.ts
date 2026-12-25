@@ -1,10 +1,18 @@
 import {
+  formatDurationMs,
   formatIsoInTimeZone,
   isValidTimeZone,
   validateCronExpression,
   validateOnceTimestamp,
 } from "../../shared/schedule-time";
 import {
+  DEFAULT_AGENT_TIMEOUT_MS,
+  DEFAULT_PRE_RUN_TIMEOUT_MS,
+  DEFAULT_SCRIPT_TIMEOUT_MS,
+  MAX_EXECUTION_TIMEOUT_SEC,
+  MIN_AGENT_TIMEOUT_SEC,
+  MIN_PRE_RUN_TIMEOUT_SEC,
+  MIN_SCRIPT_TIMEOUT_SEC,
   isEventJob,
   isNotifyEnabled,
   normalizeNotifyPolicy,
@@ -110,6 +118,14 @@ export function parseStrictInt(
     return { ok: false, error: t("common.validationRange", { label, min, max }) };
   }
   return { ok: true, value };
+}
+
+export function formatTimeoutSecHint(raw: string, minSec: number, maxSec: number): string | null {
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const value = Number.parseInt(trimmed, 10);
+  if (!Number.isSafeInteger(value) || value < minSec || value > maxSec || value < 60) return null;
+  return formatDurationMs(value * 1000);
 }
 
 export const parseCommaList = (text: string): string[] =>
@@ -232,7 +248,7 @@ export function buildFormState(
     scriptCommand: script?.command ?? "",
     scriptArgsText: (script?.args ?? []).join("\n"),
     scriptCwd: script?.cwd ?? "",
-    scriptTimeoutSec: msToSecText(script?.timeoutMs ?? 300_000),
+    scriptTimeoutSec: msToSecText(script?.timeoutMs ?? DEFAULT_SCRIPT_TIMEOUT_MS),
     skipExitCodesText: (script?.skipExitCodes ?? [2]).join(", "),
     skipOnEmptyOutput: notifyEnabled ? (script?.skipOnEmptyOutput ?? true) : true,
     agentPrompt: agent?.prompt ?? "",
@@ -243,11 +259,11 @@ export function buildFormState(
     agentThinking: agent?.thinking ?? "",
     agentCwd: agent?.cwd ?? "",
     preRunCommand: agent?.preRun?.command ?? "",
-    preRunTimeoutSec: msToSecText(agent?.preRun?.timeoutMs ?? 120_000),
+    preRunTimeoutSec: msToSecText(agent?.preRun?.timeoutMs ?? DEFAULT_PRE_RUN_TIMEOUT_MS),
     preRunInjectOutput: agent?.preRun?.injectOutput ?? true,
     silentWhenIdle: notifyEnabled ? (agent?.silentWhenIdle ?? true) : true,
     agentAllowSelfDelete: agent?.allowSelfDelete ?? false,
-    agentTimeoutSec: msToSecText(agent?.timeoutMs ?? 600_000),
+    agentTimeoutSec: msToSecText(agent?.timeoutMs ?? DEFAULT_AGENT_TIMEOUT_MS),
     notifyPolicy,
   };
 }
@@ -325,7 +341,13 @@ function buildExecutionFields(
   const notifyEnabled = isNotifyEnabled(values.notifyPolicy);
   if (values.mode === "script") {
     if (!values.scriptCommand.trim()) return { ok: false, error: t("editor.error.scriptRequired") };
-    const timeout = parseStrictInt(values.scriptTimeoutSec, t("editor.field.scriptTimeout"), 1, 3600, t);
+    const timeout = parseStrictInt(
+      values.scriptTimeoutSec,
+      t("editor.field.scriptTimeout"),
+      MIN_SCRIPT_TIMEOUT_SEC,
+      MAX_EXECUTION_TIMEOUT_SEC,
+      t,
+    );
     if (!timeout.ok) return timeout;
     const skipCodes: number[] = [];
     for (const token of values.skipExitCodesText.split(/[,，\s]+/).filter(Boolean)) {
@@ -352,12 +374,24 @@ function buildExecutionFields(
   if (!values.agentPrompt.trim()) return { ok: false, error: t("editor.error.promptRequired") };
   const isExisting = values.agentSessionMode === "existing_agent";
   if (isExisting && !values.agentTargetAgentId.trim()) return { ok: false, error: t("editor.error.targetAgentIdRequired") };
-  const agentTimeout = parseStrictInt(values.agentTimeoutSec, t("editor.field.agentTimeout"), 5, 3600, t);
+  const agentTimeout = parseStrictInt(
+    values.agentTimeoutSec,
+    t("editor.field.agentTimeout"),
+    MIN_AGENT_TIMEOUT_SEC,
+    MAX_EXECUTION_TIMEOUT_SEC,
+    t,
+  );
   if (!agentTimeout.ok) return agentTimeout;
 
   let preRun: NonNullable<AutomationJobDraft["agent"]>["preRun"];
   if (values.preRunCommand.trim()) {
-    const preTimeout = parseStrictInt(values.preRunTimeoutSec, t("editor.field.preRunTimeout"), 1, 3600, t);
+    const preTimeout = parseStrictInt(
+      values.preRunTimeoutSec,
+      t("editor.field.preRunTimeout"),
+      MIN_PRE_RUN_TIMEOUT_SEC,
+      MAX_EXECUTION_TIMEOUT_SEC,
+      t,
+    );
     if (!preTimeout.ok) return preTimeout;
     preRun = {
       command: values.preRunCommand.trim(),

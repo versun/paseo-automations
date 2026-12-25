@@ -6,6 +6,10 @@ import { Pressable, Text, View, type TextStyle, type ViewStyle } from "react-nat
 import { saveJobRpc } from "../../shared/rpc";
 import { formatScheduleHuman, isValidTimeZone } from "../../shared/schedule-time";
 import {
+  MAX_EXECUTION_TIMEOUT_SEC,
+  MIN_AGENT_TIMEOUT_SEC,
+  MIN_PRE_RUN_TIMEOUT_SEC,
+  MIN_SCRIPT_TIMEOUT_SEC,
   hasPersistentSessionConfigChanged,
   isEventJob,
   resolveEffectiveSilentWhenIdle,
@@ -21,6 +25,7 @@ import {
   canAllowPastOnce,
   composeValidatedDraft,
   didPersistentSessionReset,
+  formatTimeoutSecHint,
   isNotifyEnabled,
   parseCommaList,
   parseStrictInt,
@@ -108,6 +113,39 @@ export interface JobDraftForm {
   selectedConnection: TriggerConnection | null;
   activeTriggerProvider: TriggerConnection["provider"];
   willResetPersistentSession: boolean;
+}
+
+function TimeoutSecondsInput({
+  value,
+  onChangeText,
+  minSec,
+  maxSec,
+  accessibilityLabel,
+  theme,
+}: {
+  value: string;
+  onChangeText: (text: string) => void;
+  minSec: number;
+  maxSec: number;
+  accessibilityLabel: string;
+  theme: PluginTheme;
+}) {
+  const hint = formatTimeoutSecHint(value, minSec, maxSec);
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+      <CompactTextInput
+        numeric
+        value={value}
+        onChangeText={onChangeText}
+        accessibilityLabel={accessibilityLabel}
+        theme={theme}
+        style={{ width: 82 }}
+      />
+      {hint ? (
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>{hint}</Text>
+      ) : null}
+    </View>
+  );
 }
 
 /**
@@ -803,14 +841,14 @@ export function DraftAdvancedPanel({
             />
           </FieldRow>
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
-            <FieldRow label={t("editor.timeoutSecLabel")} theme={theme} gap={8} style={{ flex: 1, minWidth: 140 }}>
-              <CompactTextInput
-                numeric
+            <FieldRow label={t("editor.timeoutSecLabel")} theme={theme} gap={8} style={{ flex: 1, minWidth: 180 }}>
+              <TimeoutSecondsInput
                 value={values.scriptTimeoutSec}
                 onChangeText={form.bindText("scriptTimeoutSec")}
+                minSec={MIN_SCRIPT_TIMEOUT_SEC}
+                maxSec={MAX_EXECUTION_TIMEOUT_SEC}
                 accessibilityLabel={t("editor.field.scriptTimeout")}
                 theme={theme}
-                style={{ width: 68 }}
               />
             </FieldRow>
             <FieldRow label={t("editor.skipExitCodesLabel")} theme={theme} gap={8} style={{ flex: 1, minWidth: 140 }}>
@@ -860,7 +898,14 @@ export function DraftAdvancedPanel({
                 theme={theme}
               />
               <FieldRow label={t("editor.timeoutSecLabel")} theme={theme}>
-                <CompactTextInput numeric value={values.agentTimeoutSec} onChangeText={form.bindText("agentTimeoutSec")} theme={theme} style={{ width: 80 }} />
+                <TimeoutSecondsInput
+                  value={values.agentTimeoutSec}
+                  onChangeText={form.bindText("agentTimeoutSec")}
+                  minSec={MIN_AGENT_TIMEOUT_SEC}
+                  maxSec={MAX_EXECUTION_TIMEOUT_SEC}
+                  accessibilityLabel={t("editor.field.agentTimeout")}
+                  theme={theme}
+                />
               </FieldRow>
             </>
           ) : (
@@ -890,13 +935,13 @@ export function DraftAdvancedPanel({
                 />
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
                   <Text style={formStyle.inlineLabel}>{t("editor.timeoutSecLabel")}</Text>
-                  <CompactTextInput
-                    numeric
+                  <TimeoutSecondsInput
                     value={values.agentTimeoutSec}
                     onChangeText={form.bindText("agentTimeoutSec")}
+                    minSec={MIN_AGENT_TIMEOUT_SEC}
+                    maxSec={MAX_EXECUTION_TIMEOUT_SEC}
                     accessibilityLabel={t("editor.field.agentTimeout")}
                     theme={theme}
-                    style={{ width: 68 }}
                   />
                 </View>
               </View>
@@ -915,13 +960,13 @@ export function DraftAdvancedPanel({
               <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
                   <Text style={formStyle.inlineLabel}>{t("editor.timeoutSecLabel")}</Text>
-                  <CompactTextInput
-                    numeric
+                  <TimeoutSecondsInput
                     value={values.preRunTimeoutSec}
                     onChangeText={form.bindText("preRunTimeoutSec")}
+                    minSec={MIN_PRE_RUN_TIMEOUT_SEC}
+                    maxSec={MAX_EXECUTION_TIMEOUT_SEC}
                     accessibilityLabel={t("editor.field.preRunTimeout")}
                     theme={theme}
-                    style={{ width: 64 }}
                   />
                 </View>
                 <ChipButton

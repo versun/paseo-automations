@@ -5,6 +5,14 @@ import {
   AgentExecutionSchema,
   AutomationJobDraftSchema,
   DEFAULT_TRIGGER_FILTERS,
+  MAX_EXECUTION_TIMEOUT_MS,
+  MAX_EXECUTION_TIMEOUT_SEC,
+  MIN_AGENT_TIMEOUT_MS,
+  MIN_AGENT_TIMEOUT_SEC,
+  MIN_PRE_RUN_TIMEOUT_MS,
+  MIN_PRE_RUN_TIMEOUT_SEC,
+  MIN_SCRIPT_TIMEOUT_MS,
+  MIN_SCRIPT_TIMEOUT_SEC,
   ScriptExecutionSchema,
   TriggerFiltersSchema,
   isEventJob,
@@ -311,6 +319,14 @@ function assertModeFieldsMatch(targetMode: "script" | "agent", input: FlatExecPa
           : `脚本模式（mode: "script"）不支持 Agent 专属字段（${bad.join(", ")}）。`,
       );
     }
+    if (
+      input.timeoutMs !== undefined &&
+      (!Number.isInteger(input.timeoutMs) || input.timeoutMs < MIN_SCRIPT_TIMEOUT_MS || input.timeoutMs > MAX_EXECUTION_TIMEOUT_MS)
+    ) {
+      throw new Error(
+        `脚本模式超时时间 timeoutMs 必须在 ${MIN_SCRIPT_TIMEOUT_MS}–${MAX_EXECUTION_TIMEOUT_MS} 毫秒（${MIN_SCRIPT_TIMEOUT_SEC}–${MAX_EXECUTION_TIMEOUT_SEC} 秒）之间。`,
+      );
+    }
     return;
   }
   const bad = SCRIPT_ONLY_FIELDS.filter((k) => rec[k] !== undefined);
@@ -321,8 +337,23 @@ function assertModeFieldsMatch(targetMode: "script" | "agent", input: FlatExecPa
         : `Agent 模式（mode: "agent"）不支持脚本专属字段（${bad.join(", ")}）。`,
     );
   }
-  if (input.timeoutMs !== undefined && input.timeoutMs < 5_000) {
-    throw new Error("Agent 模式超时时间 timeoutMs 至少为 5000 毫秒（5 秒）。");
+  if (
+    input.timeoutMs !== undefined &&
+    (!Number.isInteger(input.timeoutMs) || input.timeoutMs < MIN_AGENT_TIMEOUT_MS || input.timeoutMs > MAX_EXECUTION_TIMEOUT_MS)
+  ) {
+    throw new Error(
+      `Agent 模式超时时间 timeoutMs 必须在 ${MIN_AGENT_TIMEOUT_MS}–${MAX_EXECUTION_TIMEOUT_MS} 毫秒（${MIN_AGENT_TIMEOUT_SEC}–${MAX_EXECUTION_TIMEOUT_SEC} 秒）之间。`,
+    );
+  }
+  if (
+    input.preRunTimeoutMs !== undefined &&
+    (!Number.isInteger(input.preRunTimeoutMs) ||
+      input.preRunTimeoutMs < MIN_PRE_RUN_TIMEOUT_MS ||
+      input.preRunTimeoutMs > MAX_EXECUTION_TIMEOUT_MS)
+  ) {
+    throw new Error(
+      `前置门禁超时时间 preRunTimeoutMs 必须在 ${MIN_PRE_RUN_TIMEOUT_MS}–${MAX_EXECUTION_TIMEOUT_MS} 毫秒（${MIN_PRE_RUN_TIMEOUT_SEC}–${MAX_EXECUTION_TIMEOUT_SEC} 秒）之间。`,
+    );
   }
 }
 

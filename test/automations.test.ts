@@ -86,12 +86,18 @@ import {
 } from "../shared/schedule-time";
 import {
   AUTOMATION_JOB_LABEL,
+  DEFAULT_AGENT_TIMEOUT_MS,
   DEFAULT_PLUGIN_SETTINGS,
+  DEFAULT_PRE_RUN_TIMEOUT_MS,
+  DEFAULT_SCRIPT_TIMEOUT_MS,
   AUTOMATION_RUN_LABEL,
   AUTOMATION_SESSION_MODE_LABEL,
   AgentExecutionSchema,
   AutomationJobDraftSchema,
+  MAX_EXECUTION_TIMEOUT_MS,
+  PreRunGateSchema,
   RunErrorKindSchema,
+  ScriptExecutionSchema,
   StatusSummarySchema,
   hasPersistentSessionConfigChanged,
   matchesJobQuery,
@@ -5217,6 +5223,13 @@ test("shared formatDurationMs, cron month-day validation, and weekday human form
   assert.equal(formatDurationMs(9950), "10s");
   assert.equal(formatDurationMs(59_600), "1m");
   assert.equal(formatDurationMs(119_600), "2m");
+  assert.equal(formatDurationMs(3_599_400), "59m 59s");
+  assert.equal(formatDurationMs(3_599_600), "1h");
+  assert.equal(formatDurationMs(3_600_000), "1h");
+  assert.equal(formatDurationMs(4_500_000), "1h 15m");
+  assert.equal(formatDurationMs(5_405_000), "1h 30m 5s");
+  assert.equal(formatDurationMs(3_605_000), "1h 5s");
+  assert.equal(formatDurationMs(86_400_000), "24h");
 
   // Impossible month + day combinations are rejected when weekday is wildcard
   assert.equal(validateCronExpression("0 9 31 2 *").ok, false);
@@ -8951,6 +8964,326 @@ test("interaction mode resolution defaults to Full/YOLO/unattended across provid
     });
     assert.equal(cleared.defaultAgent.modeId, undefined);
 
+    await connection.stop();
+    await storage.flush();
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("custom timeouts longer than one hour (up to 24h) work consistently across schema, agent tools, and runner", async (t) => {
+  // 1. Defaults remain unchanged
+  assert.equal(ScriptExecutionSchema.parse({ command: "echo hi" }).timeoutMs, DEFAULT_SCRIPT_TIMEOUT_MS);
+  assert.equal(PreRunGateSchema.parse({ command: "echo gate" }).timeoutMs, DEFAULT_PRE_RUN_TIMEOUT_MS);
+  assert.equal(AgentExecutionSchema.parse({ prompt: "hi" }).timeoutMs, DEFAULT_AGENT_TIMEOUT_MS);
+  assert.equal(MAX_EXECUTION_TIMEOUT_MS, 86_400_000);
+
+  const tempDir = await mkdtemp(join(tmpdir(), "paseo-auto-long-timeout-"));
+  const sentinelPath = join(tempDir, "finish.sentinel");
+  try {
+    const storage = new AutomationStorage(tempDir);
+    await storage.init();
+    const waitTimeouts: number[] = [];
+    const runTimeouts: number[] = [];
+    const agentHandle = {
+      id: "agent_long_1",
+      refresh: async () => ({
+        agent: {
+          id: "agent_long_1",
+          status: "idle",
+          archivedAt: null,
+          cwd: tempDir,
+          provider: "codex",
+          model: "gpt-5.4",
+        },
+        project: null,
+      }),
+      waitForFinish: async (timeoutMs?: number) => {
+        if (timeoutMs !== undefined) waitTimeouts.push(timeoutMs);
+        return { status: "idle", final: null, error: null, lastMessage: "done" };
+      },
+      run: async (_prompt: string, opts?: { timeoutMs?: number }) => {
+        if (opts?.timeoutMs !== undefined) runTimeouts.push(opts.timeoutMs);
+        return { status: "idle", final: null, error: null, lastMessage: "done-reused" };
+      },
+      interrupt: async () => {},
+      reload: async () => null,
+      timeline: { refetch: async () => ({ entries: [], window: { maxSeq: 0 } }) },
+    };
+    const fakePaseo = {
+      providers: {
+        snapshot: async () => ({
+          entries: [{ provider: "codex", enabled: true, status: "ready", models: [{ id: "gpt-5.4", isDefault: true }] }],
+        }),
+        listModels: async () => ({ models: [] }),
+      },
+      config: { get: async () => ({ requestId: "r", config: {} }) },
+      agents: {
+        ref: () => agentHandle,
+      },
+      workspaces: makeMockWorkspaces(async () => agentHandle),
+    } as unknown as PaseoApi;
+
+    const connection = new DaemonConnectionManager({
+      fallbackConnector: async () => ({ api: fakePaseo, close: async () => {} }),
+    });
+    connection.attach(fakePaseo);
+    const agentTools = new AutomationAgentTools();
+    const notifier = new DefaultNotificationDispatcher();
+    const finishedWaiters: Array<{ resolve: (reason: string) => void }> = [];
+    const onChanged = (reason: string) => {
+      if (reason === "run_success" || reason === "run_failed" || reason === "run_cancelled" || reason === "run_skipped") {
+        const next = finishedWaiters.shift();
+        next?.resolve(reason);
+      }
+    };
+    const nextRunFinish = () =>
+      new Promise<string>((resolve) => {
+        finishedWaiters.push({ resolve });
+      });
+
+    const runner = new AutomationRunner(storage, connection, agentTools, notifier, onChanged);
+    const scheduler = new AutomationScheduler(storage, runner, onChanged);
+    const service = new AutomationService({
+      storage,
+      runner,
+      scheduler,
+      connection,
+      notifier,
+      notifySubscribers: onChanged,
+    });
+
+    // Install agent tools on a stub server to test tool schemas and error messages
+    type CapturedTool = {
+      name: string;
+      input: {
+        safeParse: (v: unknown) => { success: true; data: unknown } | { success: false; error: { message: string } };
+      };
+      execute: (
+        input: unknown,
+        ctx: unknown,
+      ) => Promise<{ isError?: boolean; text?: string; structuredContent?: Record<string, unknown> }>;
+    };
+    type HookFn = (input: unknown, ctx: unknown) => Promise<{ tools?: CapturedTool[] } | undefined>;
+    let hookHandler: HookFn | null = null;
+    agentTools.install(
+      {
+        addHook: (_name: string, fn: HookFn) => {
+          hookHandler = fn;
+          return () => {};
+        },
+      } as unknown as PluginServerContext,
+      { service, ready: Promise.resolve() },
+    );
+    assert.ok(hookHandler);
+    const invokeHook = hookHandler as HookFn;
+    const opened = await invokeHook(
+      {
+        request: {
+          agentId: "agent_interactive_timeout",
+          workspaceId: null,
+          provider: "codex",
+          cwd: tempDir,
+          reason: "create",
+          purpose: "interactive",
+          title: "Chat",
+          background: false,
+          labels: {},
+          metadata: {},
+          tools: [],
+          env: {},
+          mcpServers: {},
+        },
+      },
+      { paseo: fakePaseo },
+    );
+    const capturedTools = opened?.tools ?? [];
+
+    const getTool = (name: string) => {
+      const tool = capturedTools.find((item) => item.name === name);
+      assert.ok(tool, `Expected tool ${name}`);
+      return tool;
+    };
+    const callTool = async (name: string, rawInput: unknown) => {
+      const tool = getTool(name);
+      const parsed = tool.input.safeParse(rawInput);
+      assert.equal(parsed.success, true, parsed.success ? "" : parsed.error?.message);
+      return tool.execute(parsed.data, {
+        agent: { cwd: tempDir },
+        paseo: fakePaseo,
+        signal: new AbortController().signal,
+      });
+    };
+
+    // 2. Tool validation rejects out-of-range timeouts and includes the allowed range
+    const createTool = getTool("automations_create");
+    const overMax = createTool.input.safeParse({
+      name: "Too Long",
+      mode: "script",
+      scheduleKind: "interval",
+      intervalMinutes: 60,
+      command: "echo hi",
+      timeoutMs: MAX_EXECUTION_TIMEOUT_MS + 1,
+    });
+    assert.equal(overMax.success, false);
+    if (!overMax.success) {
+      assert.match(overMax.error.message, /1000–86400000/);
+      assert.match(overMax.error.message, /5000–86400000/);
+    }
+
+    const preRunOverMax = createTool.input.safeParse({
+      name: "PreRun Too Long",
+      mode: "agent",
+      scheduleKind: "interval",
+      intervalMinutes: 60,
+      prompt: "check",
+      preRunCommand: "echo gate",
+      preRunTimeoutMs: MAX_EXECUTION_TIMEOUT_MS + 1,
+    });
+    assert.equal(preRunOverMax.success, false);
+    if (!preRunOverMax.success) {
+      assert.match(preRunOverMax.error.message, /1000.*86400000/);
+    }
+
+    const agentTooLow = await callTool("automations_create", {
+      name: "Agent Too Short",
+      mode: "agent",
+      scheduleKind: "interval",
+      intervalMinutes: 60,
+      prompt: "check",
+      timeoutMs: 4999,
+    });
+    assert.equal(agentTooLow.isError, true);
+    assert.match(agentTooLow.text ?? "", /5000–86400000/);
+
+    // 3. Agent job with independent 90m agent timeout + 2m pre-run timeout persists and passes 5_400_000ms to Paseo handle
+    const createdAgent = await callTool("automations_create", {
+      name: "Long Agent Report",
+      mode: "agent",
+      scheduleKind: "interval",
+      intervalMinutes: 180,
+      prompt: "generate report",
+      provider: "codex",
+      model: "gpt-5.4",
+      sessionMode: "reuse_own",
+      silentWhenIdle: false,
+      timeoutMs: 5_400_000,
+      preRunCommand: "echo ready",
+      preRunTimeoutMs: 120_000,
+    });
+    assert.equal(createdAgent.isError, undefined);
+    const createdAgentJob = createdAgent.structuredContent?.job as {
+      id: string;
+      agent?: { timeoutMs: number; preRun?: { timeoutMs: number } };
+    };
+    assert.equal(createdAgentJob.agent?.timeoutMs, 5_400_000);
+    assert.equal(createdAgentJob.agent?.preRun?.timeoutMs, 120_000);
+
+    // Reload storage from disk to verify persistence
+    const reloadedStorage = new AutomationStorage(tempDir);
+    await reloadedStorage.init();
+    const reloadedAgent = await reloadedStorage.getJob(createdAgentJob.id);
+    assert.equal(reloadedAgent?.agent?.timeoutMs, 5_400_000);
+    assert.equal(reloadedAgent?.agent?.preRun?.timeoutMs, 120_000);
+    await reloadedStorage.flush();
+
+    const agentRun1Done = nextRunFinish();
+    const agentRun1 = await scheduler.runJobNow((await storage.getJob(createdAgentJob.id))!);
+    assert.equal(await agentRun1Done, "run_success");
+    assert.equal(waitTimeouts[0], 5_400_000);
+
+    const agentRun2Done = nextRunFinish();
+    await scheduler.runJobNow((await storage.getJob(createdAgentJob.id))!);
+    assert.equal(await agentRun2Done, "run_success");
+    assert.equal(runTimeouts[0], 5_400_000);
+    assert.ok(agentRun1.id);
+
+    // 4. Script job with 90m timeout: finishes normally at 75m, and times out when still running at 90m
+    const startedPath = join(tempDir, "started.sentinel");
+    const waitScript = `
+      const fs = require("node:fs");
+      const started = ${JSON.stringify(startedPath)};
+      const sentinel = ${JSON.stringify(sentinelPath)};
+      fs.writeFileSync(started, "started");
+      console.log("STARTED");
+      const check = () => {
+        if (fs.existsSync(sentinel)) {
+          console.log("REPORT_DONE");
+          process.exit(0);
+        }
+        setTimeout(check, 15);
+      };
+      check();
+    `;
+    const waitForFile = async (filePath: string) => {
+      const deadline = Date.now() + 10_000;
+      while (Date.now() < deadline) {
+        try {
+          await stat(filePath);
+          return;
+        } catch {
+          await new Promise<void>((resolve) => setImmediate(resolve));
+        }
+      }
+      throw new Error(`Timed out waiting for ${filePath}`);
+    };
+    const createdScript = await callTool("automations_create", {
+      name: "90m Report Script",
+      mode: "script",
+      scheduleKind: "interval",
+      intervalMinutes: 360,
+      command: process.execPath,
+      args: ["-e", waitScript],
+      timeoutMs: 5_400_000,
+    });
+    assert.equal(createdScript.isError, undefined);
+    const scriptJobId = (createdScript.structuredContent?.job as { id: string; script?: { timeoutMs: number } }).id;
+    assert.equal((await storage.getJob(scriptJobId))?.script?.timeoutMs, 5_400_000);
+
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      // 4a. 75-minute run completes cleanly under a 90-minute timeout
+      await rm(startedPath, { force: true });
+      await rm(sentinelPath, { force: true });
+      const scriptDone1 = nextRunFinish();
+      const scriptRun1 = await scheduler.runJobNow((await storage.getJob(scriptJobId))!);
+      await waitForFile(startedPath);
+      t.mock.timers.tick(75 * 60_000);
+      await writeFile(sentinelPath, "ok", "utf8");
+      assert.equal(await scriptDone1, "run_success");
+      const savedRun1 = (await storage.queryRuns({ jobId: scriptJobId, filter: "all", limit: 5 })).runs.find(
+        (r) => r.id === scriptRun1.id,
+      );
+      assert.equal(savedRun1?.status, "success");
+      assert.equal(savedRun1?.errorKind, null);
+      assert.match(savedRun1?.resultText ?? "", /REPORT_DONE/);
+
+      // 4b. Script still running at 90 minutes times out and is marked failed with errorKind: "timeout"
+      await rm(startedPath, { force: true });
+      await rm(sentinelPath, { force: true });
+      const scriptDone2 = nextRunFinish();
+      const scriptRun2 = await scheduler.runJobNow((await storage.getJob(scriptJobId))!);
+      await waitForFile(startedPath);
+      t.mock.timers.tick(75 * 60_000);
+      const midRun2 = (await storage.queryRuns({ jobId: scriptJobId, filter: "all", limit: 5 })).runs.find(
+        (r) => r.id === scriptRun2.id,
+      );
+      assert.equal(midRun2?.status, "running", "script must still be running at 75m under a 90m limit");
+
+      t.mock.timers.tick(15 * 60_000);
+      assert.equal(await scriptDone2, "run_failed");
+      const savedRun2 = (await storage.queryRuns({ jobId: scriptJobId, filter: "all", limit: 5 })).runs.find(
+        (r) => r.id === scriptRun2.id,
+      );
+      assert.equal(savedRun2?.status, "failed");
+      assert.equal(savedRun2?.errorKind, "timeout");
+      assert.match(savedRun2?.summary ?? "", />5400s/);
+      assert.match(savedRun2?.error ?? "", /Timed out after 5400000ms/);
+    } finally {
+      t.mock.timers.reset();
+    }
+
+    await runner.cancelAll();
     await connection.stop();
     await storage.flush();
   } finally {

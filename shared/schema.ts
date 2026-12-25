@@ -6,7 +6,17 @@ export const PASEO_NOTIFIER_CHANNEL_ID = "paseo";
 export const AUTOMATION_JOB_LABEL = "paseo-automations.jobId";
 export const AUTOMATION_RUN_LABEL = "paseo-automations.runId";
 export const AUTOMATION_SESSION_MODE_LABEL = "paseo-automations.sessionMode";
-export const MAX_EXECUTION_TIMEOUT_MS = 3_600_000;
+export const MIN_SCRIPT_TIMEOUT_SEC = 1;
+export const MIN_PRE_RUN_TIMEOUT_SEC = 1;
+export const MIN_AGENT_TIMEOUT_SEC = 5;
+export const MAX_EXECUTION_TIMEOUT_SEC = 86_400; // 24 hours
+export const MIN_SCRIPT_TIMEOUT_MS = MIN_SCRIPT_TIMEOUT_SEC * 1000;
+export const MIN_PRE_RUN_TIMEOUT_MS = MIN_PRE_RUN_TIMEOUT_SEC * 1000;
+export const MIN_AGENT_TIMEOUT_MS = MIN_AGENT_TIMEOUT_SEC * 1000;
+export const MAX_EXECUTION_TIMEOUT_MS = MAX_EXECUTION_TIMEOUT_SEC * 1000;
+export const DEFAULT_SCRIPT_TIMEOUT_MS = 300_000;
+export const DEFAULT_PRE_RUN_TIMEOUT_MS = 120_000;
+export const DEFAULT_AGENT_TIMEOUT_MS = 600_000;
 
 export const NotifierChannelConfigSchema = z.object({
   enabled: z.boolean().default(false),
@@ -123,11 +133,19 @@ export const EventTriggerStateSchema = z.object({
 });
 export type EventTriggerState = z.infer<typeof EventTriggerStateSchema>;
 
+const scriptTimeoutMsSchema = (label: string, minMs: number, defaultMs: number) =>
+  z
+    .number()
+    .int(`${label} must be an integer between ${minMs} and ${MAX_EXECUTION_TIMEOUT_MS} ms.`)
+    .min(minMs, `${label} must be between ${minMs} and ${MAX_EXECUTION_TIMEOUT_MS} ms.`)
+    .max(MAX_EXECUTION_TIMEOUT_MS, `${label} must be between ${minMs} and ${MAX_EXECUTION_TIMEOUT_MS} ms.`)
+    .default(defaultMs);
+
 export const ScriptExecutionSchema = z.object({
   command: z.string().min(1),
   args: z.array(z.string()).optional(),
   cwd: z.string().optional(),
-  timeoutMs: z.number().int().min(1000).max(MAX_EXECUTION_TIMEOUT_MS).default(300_000),
+  timeoutMs: scriptTimeoutMsSchema("Script timeoutMs", MIN_SCRIPT_TIMEOUT_MS, DEFAULT_SCRIPT_TIMEOUT_MS),
   skipExitCodes: z.array(z.number().int()).default([2]),
   skipOnEmptyOutput: z.boolean().default(true),
 });
@@ -137,7 +155,7 @@ export type ScriptExecution = z.infer<typeof ScriptExecutionSchema>;
 export const PreRunGateSchema = z.object({
   command: z.string().min(1),
   cwd: z.string().optional(),
-  timeoutMs: z.number().int().min(1000).max(MAX_EXECUTION_TIMEOUT_MS).default(120_000),
+  timeoutMs: scriptTimeoutMsSchema("Pre-run timeoutMs", MIN_PRE_RUN_TIMEOUT_MS, DEFAULT_PRE_RUN_TIMEOUT_MS),
   skipExitCodes: z.array(z.number().int()).default([2]),
   injectOutput: z.boolean().default(true),
 });
@@ -158,7 +176,7 @@ export const AgentExecutionSchema = z.object({
   prompt: z.string().min(1),
   preRun: PreRunGateSchema.optional(),
   silentWhenIdle: z.boolean().default(false),
-  timeoutMs: z.number().int().min(5000).max(MAX_EXECUTION_TIMEOUT_MS).default(600_000),
+  timeoutMs: scriptTimeoutMsSchema("Agent timeoutMs", MIN_AGENT_TIMEOUT_MS, DEFAULT_AGENT_TIMEOUT_MS),
   sessionMode: AgentSessionModeSchema.optional(),
   targetAgentId: z.string().min(1).optional(),
   /** Opt-in: lets this job's own `fresh`/`reuse_own` runs delete or pause this job (never other jobs). */

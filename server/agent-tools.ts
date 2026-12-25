@@ -8,7 +8,13 @@ import {
   AUTOMATION_SESSION_MODE_LABEL,
   AgentSessionModeSchema,
   CanonicalNotifyPolicySchema,
+  DEFAULT_AGENT_TIMEOUT_MS,
+  DEFAULT_PRE_RUN_TIMEOUT_MS,
+  DEFAULT_SCRIPT_TIMEOUT_MS,
   MAX_EXECUTION_TIMEOUT_MS,
+  MIN_AGENT_TIMEOUT_MS,
+  MIN_PRE_RUN_TIMEOUT_MS,
+  MIN_SCRIPT_TIMEOUT_MS,
   RunFilterSchema,
   TriggerActionConclusionSchema,
   TriggerItemStateSchema,
@@ -85,11 +91,21 @@ const SharedExecutionFlatFields = {
   cwd: z.string().optional().describe("Working directory (script defaults to scriptsDir; agent defaults to caller cwd)"),
   timeoutMs: z
     .number()
-    .int()
-    .min(1000)
-    .max(MAX_EXECUTION_TIMEOUT_MS)
+    .int(
+      `timeoutMs must be an integer (script: ${MIN_SCRIPT_TIMEOUT_MS}–${MAX_EXECUTION_TIMEOUT_MS} ms; agent: ${MIN_AGENT_TIMEOUT_MS}–${MAX_EXECUTION_TIMEOUT_MS} ms).`,
+    )
+    .min(
+      MIN_SCRIPT_TIMEOUT_MS,
+      `timeoutMs must be within the allowed range (script: ${MIN_SCRIPT_TIMEOUT_MS}–${MAX_EXECUTION_TIMEOUT_MS} ms; agent: ${MIN_AGENT_TIMEOUT_MS}–${MAX_EXECUTION_TIMEOUT_MS} ms).`,
+    )
+    .max(
+      MAX_EXECUTION_TIMEOUT_MS,
+      `timeoutMs must be within the allowed range (script: ${MIN_SCRIPT_TIMEOUT_MS}–${MAX_EXECUTION_TIMEOUT_MS} ms; agent: ${MIN_AGENT_TIMEOUT_MS}–${MAX_EXECUTION_TIMEOUT_MS} ms).`,
+    )
     .optional()
-    .describe("Execution timeout in ms (script: 1000–3600000 default 300000; agent: 5000–3600000 default 600000)"),
+    .describe(
+      `Execution timeout in ms (script: ${MIN_SCRIPT_TIMEOUT_MS}–${MAX_EXECUTION_TIMEOUT_MS} default ${DEFAULT_SCRIPT_TIMEOUT_MS}; agent: ${MIN_AGENT_TIMEOUT_MS}–${MAX_EXECUTION_TIMEOUT_MS} default ${DEFAULT_AGENT_TIMEOUT_MS})`,
+    ),
   skipExitCodes: z.array(z.number().int()).optional().describe("Script exit codes treated as silent skip (default [2])"),
   skipOnEmptyOutput: z.boolean().optional().describe("Treat empty stdout on exit 0 as silent skip when notifications are enabled (default true; disabled when notifyPolicy is `history_only`)"),
   prompt: z.string().optional().describe("Prompt sent to the spawned agent (required when mode is `agent`)"),
@@ -102,7 +118,21 @@ const SharedExecutionFlatFields = {
   allowSelfDelete: z.boolean().optional().describe("Let this job's own runs delete or pause this job via `automation_finish_self` (default false; `fresh`/`reuse_own` only). Changing it resets a bound `reuse_own` session"),
   preRunCommand: z.string().optional().describe("Optional zero-token shell gate command run before spawning the agent"),
   preRunCwd: z.string().optional().describe("Optional working directory for preRunCommand"),
-  preRunTimeoutMs: z.number().int().min(1000).max(MAX_EXECUTION_TIMEOUT_MS).optional().describe("Timeout in ms for preRunCommand (default 120000)"),
+  preRunTimeoutMs: z
+    .number()
+    .int(`preRunTimeoutMs must be an integer between ${MIN_PRE_RUN_TIMEOUT_MS} and ${MAX_EXECUTION_TIMEOUT_MS} ms.`)
+    .min(
+      MIN_PRE_RUN_TIMEOUT_MS,
+      `preRunTimeoutMs must be between ${MIN_PRE_RUN_TIMEOUT_MS} and ${MAX_EXECUTION_TIMEOUT_MS} ms.`,
+    )
+    .max(
+      MAX_EXECUTION_TIMEOUT_MS,
+      `preRunTimeoutMs must be between ${MIN_PRE_RUN_TIMEOUT_MS} and ${MAX_EXECUTION_TIMEOUT_MS} ms.`,
+    )
+    .optional()
+    .describe(
+      `Timeout in ms for preRunCommand (${MIN_PRE_RUN_TIMEOUT_MS}–${MAX_EXECUTION_TIMEOUT_MS}, default ${DEFAULT_PRE_RUN_TIMEOUT_MS})`,
+    ),
   preRunSkipExitCodes: z.array(z.number().int()).optional().describe("Exit codes from preRunCommand that skip agent (default [2])"),
   preRunInjectOutput: z.boolean().optional().describe("Inject preRunCommand stdout into the agent prompt (default true)"),
   notifyPolicy: CanonicalNotifyPolicySchema.optional().describe(

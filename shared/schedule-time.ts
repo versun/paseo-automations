@@ -821,6 +821,15 @@ export function formatDurationMs(durationMs: number | null | undefined): string 
   if (clamped < 9950) return `${(clamped / 1000).toFixed(1)}s`;
   const totalSec = Math.round(clamped / 1000);
   if (totalSec < 60) return `${totalSec}s`;
+  if (totalSec < 3600) {
+    const remSec = totalSec % 60;
+    return remSec > 0 ? `${Math.floor(totalSec / 60)}m ${remSec}s` : `${Math.floor(totalSec / 60)}m`;
+  }
+  const hours = Math.floor(totalSec / 3600);
+  const remMin = Math.floor((totalSec % 3600) / 60);
   const remSec = totalSec % 60;
-  return remSec > 0 ? `${Math.floor(totalSec / 60)}m ${remSec}s` : `${Math.floor(totalSec / 60)}m`;
+  const parts = [`${hours}h`];
+  if (remMin > 0) parts.push(`${remMin}m`);
+  if (remSec > 0) parts.push(`${remSec}s`);
+  return parts.join(" ");
 }

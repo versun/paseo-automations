@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   buildFormState,
   composeValidatedDraft,
+  formatTimeoutSecHint,
   isNotifyEnabled,
   parseCommaList,
   resolveDisplayPollMinutes,
@@ -14,7 +15,17 @@ import {
   type EditorFormState,
 } from "../client/components/draft-helpers";
 import type { AppTranslate } from "../client/messages";
-import type { AutomationJob, EventAutomationJob } from "../shared/schema";
+import {
+  DEFAULT_AGENT_TIMEOUT_MS,
+  DEFAULT_PRE_RUN_TIMEOUT_MS,
+  DEFAULT_SCRIPT_TIMEOUT_MS,
+  MAX_EXECUTION_TIMEOUT_SEC,
+  MIN_AGENT_TIMEOUT_SEC,
+  MIN_PRE_RUN_TIMEOUT_SEC,
+  MIN_SCRIPT_TIMEOUT_SEC,
+  type AutomationJob,
+  type EventAutomationJob,
+} from "../shared/schema";
 import type { TriggerConnection } from "../shared/trigger";
 
 const fakeT = ((key: string, params?: Record<string, unknown>) =>
@@ -810,4 +821,100 @@ test("snapshotDraft masks agentAllowSelfDelete when mode is script or sessionMod
     snapshotDraft({ ...freshInitial, agentAllowSelfDelete: true }),
     snapshotDraft(freshInitial),
   );
+});
+
+test("formatTimeoutSecHint formats valid >=60s inputs and ignores sub-minute or out-of-range values", () => {
+  assert.equal(formatTimeoutSecHint("1", MIN_SCRIPT_TIMEOUT_SEC, MAX_EXECUTION_TIMEOUT_SEC), null);
+  assert.equal(formatTimeoutSecHint("59", MIN_SCRIPT_TIMEOUT_SEC, MAX_EXECUTION_TIMEOUT_SEC), null);
+  assert.equal(formatTimeoutSecHint("60", MIN_SCRIPT_TIMEOUT_SEC, MAX_EXECUTION_TIMEOUT_SEC), "1m");
+  assert.equal(formatTimeoutSecHint("90", MIN_SCRIPT_TIMEOUT_SEC, MAX_EXECUTION_TIMEOUT_SEC), "1m 30s");
+  assert.equal(formatTimeoutSecHint("120", MIN_PRE_RUN_TIMEOUT_SEC, MAX_EXECUTION_TIMEOUT_SEC), "2m");
+  assert.equal(formatTimeoutSecHint("300", MIN_SCRIPT_TIMEOUT_SEC, MAX_EXECUTION_TIMEOUT_SEC), "5m");
+  assert.equal(formatTimeoutSecHint("3600", MIN_SCRIPT_TIMEOUT_SEC, MAX_EXECUTION_TIMEOUT_SEC), "1h");
+  assert.equal(formatTimeoutSecHint("5400", MIN_SCRIPT_TIMEOUT_SEC, MAX_EXECUTION_TIMEOUT_SEC), "1h 30m");
+  assert.equal(formatTimeoutSecHint("86400", MIN_AGENT_TIMEOUT_SEC, MAX_EXECUTION_TIMEOUT_SEC), "24h");
+  assert.equal(formatTimeoutSecHint("0", MIN_SCRIPT_TIMEOUT_SEC, MAX_EXECUTION_TIMEOUT_SEC), null);
+  assert.equal(formatTimeoutSecHint("4", MIN_AGENT_TIMEOUT_SEC, MAX_EXECUTION_TIMEOUT_SEC), null);
+  assert.equal(formatTimeoutSecHint("86401", MIN_SCRIPT_TIMEOUT_SEC, MAX_EXECUTION_TIMEOUT_SEC), null);
+  assert.equal(formatTimeoutSecHint("-60", MIN_SCRIPT_TIMEOUT_SEC, MAX_EXECUTION_TIMEOUT_SEC), null);
+  assert.equal(formatTimeoutSecHint("abc", MIN_SCRIPT_TIMEOUT_SEC, MAX_EXECUTION_TIMEOUT_SEC), null);
+  assert.equal(formatTimeoutSecHint("", MIN_SCRIPT_TIMEOUT_SEC, MAX_EXECUTION_TIMEOUT_SEC), null);
+});
+
+test("editor draft validation supports independent >1h timeouts up to 24h while keeping defaults and range errors", () => {
+  const opts = {
+    connections: [SAMPLE_CONNECTION],
+    defaultTimeZone: "Asia/Shanghai",
+    t: fakeT,
+    locale: "en",
+  };
+
+  // Defaults for new jobs remain unchanged (300s script / 600s agent / 120s pre-run)
+  const freshDraft = buildFormState(null, "Asia/Shanghai", []);
+  assert.equal(freshDraft.scriptTimeoutSec, String(DEFAULT_SCRIPT_TIMEOUT_MS / 1000));
+  assert.equal(freshDraft.agentTimeoutSec, String(DEFAULT_AGENT_TIMEOUT_MS / 1000));
+  assert.equal(freshDraft.preRunTimeoutSec, String(DEFAULT_PRE_RUN_TIMEOUT_MS / 1000));
+
+  // Script job accepts 5400s (90m) and 86400s (24h)
+  const scriptBase = buildFormState(SAMPLE_JOB, "Asia/Shanghai", []);
+  const script90m = composeValidatedDraft({ ...scriptBase, scriptTimeoutSec: "5400" }, SAMPLE_JOB, opts);
+  assert.equal(script90m.ok, true);
+  if (script90m.ok) assert.equal(script90m.draft.script?.timeoutMs, 5_400_000);
+
+  const script24h = composeValidatedDraft({ ...scriptBase, scriptTimeoutSec: "86400" }, SAMPLE_JOB, opts);
+  assert.equal(script24h.ok, true);
+  if (script24h.ok) assert.equal(script24h.draft.script?.timeoutMs, 86_400_000);
+
+  // Script invalid values report the exact allowed range (1..86400)
+  const scriptTooLow = composeValidatedDraft({ ...scriptBase, scriptTimeoutSec: "0" }, SAMPLE_JOB, opts);
+  assert.equal(scriptTooLow.ok, false);
+  if (!scriptTooLow.ok) {
+    assert.match(scriptTooLow.error, /"min":1,"max":86400/);
+  }
+  const scriptTooHigh = composeValidatedDraft({ ...scriptBase, scriptTimeoutSec: "86401" }, SAMPLE_JOB, opts);
+  assert.equal(scriptTooHigh.ok, false);
+  if (!scriptTooHigh.ok) {
+    assert.match(scriptTooHigh.error, /"min":1,"max":86400/);
+  }
+
+  // Agent job supports independent agent & pre-run timeouts (90m agent + 2m pre-run, and 5m agent + 2h pre-run)
+  const agentBase = buildFormState(SAMPLE_EVENT_JOB, "Asia/Shanghai", [SAMPLE_CONNECTION]);
+  const agent90mPre2m = composeValidatedDraft(
+    { ...agentBase, agentTimeoutSec: "5400", preRunCommand: "echo check", preRunTimeoutSec: "120" },
+    SAMPLE_EVENT_JOB,
+    opts,
+  );
+  assert.equal(agent90mPre2m.ok, true);
+  if (agent90mPre2m.ok) {
+    assert.equal(agent90mPre2m.draft.agent?.timeoutMs, 5_400_000);
+    assert.equal(agent90mPre2m.draft.agent?.preRun?.timeoutMs, 120_000);
+  }
+
+  const agent5mPre2h = composeValidatedDraft(
+    { ...agentBase, agentTimeoutSec: "300", preRunCommand: "echo check", preRunTimeoutSec: "7200" },
+    SAMPLE_EVENT_JOB,
+    opts,
+  );
+  assert.equal(agent5mPre2h.ok, true);
+  if (agent5mPre2h.ok) {
+    assert.equal(agent5mPre2h.draft.agent?.timeoutMs, 300_000);
+    assert.equal(agent5mPre2h.draft.agent?.preRun?.timeoutMs, 7_200_000);
+  }
+
+  // Agent & pre-run invalid bounds report their respective allowed ranges
+  const agentTooLow = composeValidatedDraft({ ...agentBase, agentTimeoutSec: "4" }, SAMPLE_EVENT_JOB, opts);
+  assert.equal(agentTooLow.ok, false);
+  if (!agentTooLow.ok) assert.match(agentTooLow.error, /"min":5,"max":86400/);
+
+  const agentTooHigh = composeValidatedDraft({ ...agentBase, agentTimeoutSec: "86401" }, SAMPLE_EVENT_JOB, opts);
+  assert.equal(agentTooHigh.ok, false);
+  if (!agentTooHigh.ok) assert.match(agentTooHigh.error, /"min":5,"max":86400/);
+
+  const preRunTooHigh = composeValidatedDraft(
+    { ...agentBase, agentTimeoutSec: "600", preRunCommand: "echo check", preRunTimeoutSec: "86401" },
+    SAMPLE_EVENT_JOB,
+    opts,
+  );
+  assert.equal(preRunTooHigh.ok, false);
+  if (!preRunTooHigh.ok) assert.match(preRunTooHigh.error, /"min":1,"max":86400/);
 });
