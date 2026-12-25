@@ -16,6 +16,7 @@ import {
   resolvePaseoPrimaryTarget,
   resolvePreferredUnattendedMode,
   resolveProviderDefaultModel,
+  supportsModeOption,
   supportsThinkingOption,
   type ProviderCatalogEntry,
   type ProviderModeOption,
@@ -265,13 +266,26 @@ export function AgentModelPicker({
   }, [inheritedConfig.effectiveThinking, activeModelObj, catalog.entries.length, trimmedThinking, t]);
 
   const modeOptions = useMemo(() => {
-    const defaultLabel = preferredUnattendedMode
-      ? t("modelPicker.autoModeWithTarget", { mode: getModeDisplayLabel(preferredUnattendedMode) })
-      : providerDefaultMode
-        ? t("modelPicker.followProviderDefaultModeWithName", { mode: getModeDisplayLabel(providerDefaultMode) })
-        : modesKnown && effectiveModes.length === 0
-          ? t("modelPicker.autoModeNone")
-          : t("modelPicker.autoMode");
+    const inheritedModeId =
+      scope === "job" &&
+      inheritedConfig.effectiveModeId &&
+      (!modesKnown || supportsModeOption(effectiveModes, inheritedConfig.effectiveModeId))
+        ? inheritedConfig.effectiveModeId
+        : "";
+    const inheritedModeObj = inheritedModeId
+      ? effectiveModes.find((m) => m.id === inheritedModeId) ?? null
+      : null;
+    const defaultLabel = inheritedModeId
+      ? t("modelPicker.followGlobalMode", {
+          mode: getModeDisplayLabel(inheritedModeObj, inheritedModeId),
+        })
+      : preferredUnattendedMode
+        ? t("modelPicker.autoModeWithTarget", { mode: getModeDisplayLabel(preferredUnattendedMode) })
+        : providerDefaultMode
+          ? t("modelPicker.followProviderDefaultModeWithName", { mode: getModeDisplayLabel(providerDefaultMode) })
+          : modesKnown && effectiveModes.length === 0
+            ? t("modelPicker.autoModeNone")
+            : t("modelPicker.autoMode");
 
     const labelCounts = new Map<string, number>();
     for (const m of effectiveModes) {
@@ -296,7 +310,16 @@ export function AgentModelPicker({
       opts.push({ value: trimmedModeId, label: t("modelPicker.unavailable", { name: trimmedModeId }) });
     }
     return opts;
-  }, [preferredUnattendedMode, providerDefaultMode, modesKnown, effectiveModes, trimmedModeId, t]);
+  }, [
+    scope,
+    inheritedConfig.effectiveModeId,
+    preferredUnattendedMode,
+    providerDefaultMode,
+    modesKnown,
+    effectiveModes,
+    trimmedModeId,
+    t,
+  ]);
 
   const [openField, setOpenField] = useState<"provider" | "model" | "thinking" | "mode" | null>(null);
   useEffect(() => {

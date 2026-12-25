@@ -10,9 +10,11 @@ import { getProviderDisplayName } from "../../shared/trigger";
 import {
   ActionButton,
   errorMessage,
+  getArchiveStatusLabel,
   getErrorKindLabel,
   getTriggerLabel,
   OpenAgentSessionButton,
+  RunArchiveNotice,
   RunErrorBox,
   RunRawLogBox,
   SectionTitle,
@@ -248,6 +250,21 @@ export function HistoryView({
                             {t("history.unread")}
                           </Text>
                         ) : null}
+                        {run.archiveStatus === "blocked" || run.archiveStatus === "failed" ? (
+                          <Text
+                            style={{
+                              color:
+                                run.archiveStatus === "failed"
+                                  ? theme.colors.statusDanger
+                                  : theme.colors.statusWarning,
+                              fontSize: 11,
+                            }}
+                          >
+                            {run.archiveStatus === "blocked"
+                              ? t("history.archiveBlockedBadge")
+                              : t("history.archiveFailedBadge")}
+                          </Text>
+                        ) : null}
                       </View>
                       <Text
                         numberOfLines={expanded ? 3 : 1}
@@ -307,7 +324,20 @@ export function HistoryView({
                             {t("history.skipReason", { reason: run.skipReason })}
                           </Text>
                         ) : null}
+                        {run.archiveStatus === "archived" || run.archiveStatus === "kept" ? (
+                          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+                            {t("history.archiveStatus", { status: getArchiveStatusLabel(t, run.archiveStatus) })}
+                          </Text>
+                        ) : null}
                       </View>
+
+                      <RunArchiveNotice
+                        archiveStatus={run.archiveStatus}
+                        archiveNote={run.archiveNote}
+                        t={t}
+                        theme={theme}
+                        borderRadius={7}
+                      />
 
                       {run.error ? <RunErrorBox error={run.error} theme={theme} borderRadius={7} /> : null}
                       {run.resultText ? <Markdown>{run.resultText}</Markdown> : null}

@@ -63,6 +63,12 @@
     "reuse_own": "Persistent session",
     "existing_agent": "Existing session"
   },
+  "archiveStatus": {
+    "archived": "Archived",
+    "blocked": "Blocked",
+    "failed": "Archive failed",
+    "kept": "Kept"
+  },
   "screen": {
     "loadError": "Failed to load Automations: {{error}}"
   },
@@ -120,6 +126,11 @@
     "errorKind": "Reason: {{kind}}",
     "exitCode": "Exit code: {{code}}",
     "skipReason": "Skip reason: {{reason}}",
+    "archiveStatus": "Workspace: {{status}}",
+    "archiveBlockedBadge": "Archive blocked",
+    "archiveFailedBadge": "Archive failed",
+    "archiveBlockedTitle": "Workspace kept (archive blocked by safeguard)",
+    "archiveFailedTitle": "Workspace archive failed",
     "viewJob": "View job details",
     "viewLog": "View raw log",
     "hideLog": "Hide raw log",
@@ -150,6 +161,9 @@
     "cwd": "Working dir: {{cwd}}",
     "model": "Model: {{model}}",
     "silentWhenIdleSuffix": " · Silent when idle",
+    "worktreeSuffix": " · Worktree",
+    "worktreeWithBranchSuffix": " · Worktree ({{branch}})",
+    "keepWorkspaceSuffix": " · Keep workspace",
     "allowSelfDeleteSuffix": " · May delete/pause self",
     "sessionMode": "Session: {{mode}}",
     "persistentSessionBound": "Bound session: {{agentId}}",
@@ -224,6 +238,14 @@
     "skipExitCodesLabel": "Skip codes",
     "preRunCommandPlaceholder": "Pre-run gate command (optional)",
     "preRunInjectOutput": "Inject output",
+    "isolationLabel": "Workspace",
+    "isolation": {
+      "local": "Local",
+      "worktree": "Worktree"
+    },
+    "baseBranchLabel": "Base branch",
+    "baseBranchPlaceholder": "origin/main (optional)",
+    "archiveOnFinish": "Archive workspace on finish",
     "silentWhenIdle": "Silent when idle",
     "allowSelfDelete": "Agent may delete or pause this job",
     "notifyPolicyLabel": "Notifications",
@@ -256,6 +278,7 @@
     "modelLabel": "Model",
     "thinkingLabel": "Thinking",
     "modeLabel": "Mode",
+    "followGlobalMode": "Follow global default ({{mode}})",
     "autoModeWithTarget": "Auto ({{mode}})",
     "autoMode": "Auto (prefer Full / YOLO)",
     "autoModeNone": "Auto (no modes)",
@@ -356,6 +379,7 @@
       "copySnippet": "Copy JSON",
       "viewSnippet": "View config",
       "hideSnippet": "Hide config",
+      "scopeNote": "Disables the 9 native *_schedule tools for interactive AI sessions (native heartbeats stay active; existing native schedules are not auto-migrated). Native-only caps not yet mirrored here: maxRuns and expiresIn — keep native tools enabled or restore anytime.",
       "appliedToast": "Set as default scheduler (applies to new sessions)",
       "restoredToast": "Restored native schedule tools (applies to new sessions)",
       "copiedToast": "Config snippet copied"

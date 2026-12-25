@@ -315,6 +315,10 @@ export function DefaultSchedulerCard({
             />
           </View>
 
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11, lineHeight: 16 }}>
+            {t("settings.defaultScheduler.scopeNote")}
+          </Text>
+
           {showSnippet ? (
             <View
               style={{

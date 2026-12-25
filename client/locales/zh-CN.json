@@ -63,6 +63,12 @@
     "reuse_own": "专属持久会话",
     "existing_agent": "指定已有会话"
   },
+  "archiveStatus": {
+    "archived": "已归档",
+    "blocked": "归档已阻止",
+    "failed": "归档失败",
+    "kept": "已保留"
+  },
   "screen": {
     "loadError": "无法加载 Automations：{{error}}"
   },
@@ -119,6 +125,11 @@
     "errorKind": "原因：{{kind}}",
     "exitCode": "退出码：{{code}}",
     "skipReason": "跳过原因：{{reason}}",
+    "archiveStatus": "工作区：{{status}}",
+    "archiveBlockedBadge": "归档已阻止",
+    "archiveFailedBadge": "归档失败",
+    "archiveBlockedTitle": "工作区已保留（被安全检查阻止归档）",
+    "archiveFailedTitle": "工作区归档失败",
     "viewJob": "查看任务详情",
     "viewLog": "查看原始日志",
     "hideLog": "隐藏原始日志",
@@ -149,6 +160,9 @@
     "cwd": "目录：{{cwd}}",
     "model": "模型：{{model}}",
     "silentWhenIdleSuffix": " · 无结果静默",
+    "worktreeSuffix": " · Worktree",
+    "worktreeWithBranchSuffix": " · Worktree（{{branch}}）",
+    "keepWorkspaceSuffix": " · 保留工作区",
     "allowSelfDeleteSuffix": " · 允许自删/暂停",
     "sessionMode": "会话模式：{{mode}}",
     "persistentSessionBound": "绑定会话：{{agentId}}",
@@ -223,6 +237,14 @@
     "skipExitCodesLabel": "跳过码",
     "preRunCommandPlaceholder": "前置门禁脚本（可选）",
     "preRunInjectOutput": "注入输出",
+    "isolationLabel": "工作区",
+    "isolation": {
+      "local": "本地目录",
+      "worktree": "Worktree"
+    },
+    "baseBranchLabel": "基础分支",
+    "baseBranchPlaceholder": "origin/main（可选）",
+    "archiveOnFinish": "完成后自动归档工作区",
     "silentWhenIdle": "无结果静默",
     "allowSelfDelete": "允许 Agent 自行删除或暂停任务",
     "notifyPolicyLabel": "通知",
@@ -255,6 +277,7 @@
     "modelLabel": "Model",
     "thinkingLabel": "Thinking",
     "modeLabel": "交互模式",
+    "followGlobalMode": "跟随全局默认（{{mode}}）",
     "autoModeWithTarget": "自动（{{mode}}）",
     "autoMode": "自动（优先 Full / YOLO）",
     "autoModeNone": "自动（无模式选项）",
@@ -354,6 +377,7 @@
       "copySnippet": "复制 JSON",
       "viewSnippet": "查看配置",
       "hideSnippet": "收起配置",
+      "scopeNote": "接管后会在交互式 AI 会话中禁用 9 个原生 *_schedule 工具（原生心跳保持可用，已有原生计划不会自动迁移）。尚未镜像的原生独有参数：maxRuns 与 expiresIn；如需依赖可保持原生开启或随时一键恢复。",
       "appliedToast": "已设为默认定时工具（新会话生效）",
       "restoredToast": "已恢复原生 Schedule 工具（新会话生效）",
       "copiedToast": "已复制配置片段"

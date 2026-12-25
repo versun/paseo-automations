@@ -57,7 +57,7 @@ export function normalizeAgentModelFields(rawProvider?: string, rawModel?: strin
 }
 
 export function resolveEffectiveAgentConfig(
-  jobAgent: Pick<AgentExecution, "provider" | "model" | "thinking"> | undefined,
+  jobAgent: Pick<AgentExecution, "provider" | "model" | "thinking" | "modeId"> | undefined,
   defaultAgent: PluginSettings["defaultAgent"],
   primaryProvider?: string,
 ): EffectiveAgentConfig {
@@ -72,7 +72,9 @@ export function resolveEffectiveAgentConfig(
     normalizeAgentModelFields(effectiveProvider || undefined, (nj.model ?? "") || (inheritsDefaultProvider ? nd.model ?? "" : "")).model ?? "";
   const jobThinking = jobAgent?.thinking?.trim() || "";
   const settingsThinking = inheritsDefaultProvider ? defaultAgent.thinking?.trim() || "" : "";
+  const jobModeId = jobAgent?.modeId?.trim() || "";
   const settingsModeId = inheritsDefaultProvider ? defaultAgent.modeId?.trim() || "" : "";
+  const effectiveModeId = jobModeId || settingsModeId;
   return {
     jobProvider,
     settingsProvider,
@@ -81,8 +83,8 @@ export function resolveEffectiveAgentConfig(
     effectiveModel,
     effectiveThinking: jobThinking || settingsThinking,
     thinkingInherited: !jobThinking && Boolean(settingsThinking),
-    effectiveModeId: settingsModeId,
-    modeInherited: Boolean(settingsModeId),
+    effectiveModeId,
+    modeInherited: !jobModeId && Boolean(settingsModeId),
   };
 }
 
@@ -186,7 +188,7 @@ export function formatProviderSpec(provider: string, model: string): string {
 }
 
 export function describeEffectiveAgentModel(
-  jobAgent: Pick<AgentExecution, "provider" | "model" | "thinking"> | undefined,
+  jobAgent: Pick<AgentExecution, "provider" | "model" | "thinking" | "modeId"> | undefined,
   defaultAgent: PluginSettings["defaultAgent"],
   entries: readonly ProviderCatalogEntry[] = [],
   preferredProviders?: readonly string[],

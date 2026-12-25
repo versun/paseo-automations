@@ -40,6 +40,7 @@ async function defaultConnectFallback(): Promise<{
     clientId: "paseo-automations-scheduler",
     connectTimeoutMs: 10_000,
     reconnect: { enabled: true },
+    capabilities: { workspace_archive_warnings: true },
   });
   const api = createPaseoApi(client);
   const close = async () => {

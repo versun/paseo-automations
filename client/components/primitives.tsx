@@ -34,6 +34,7 @@ import type {
   AgentSessionMode,
   AutomationJob,
   AutomationRun,
+  RunArchiveStatus,
   RunErrorKind,
   RunStatus,
   RunTrigger,
@@ -48,6 +49,7 @@ export const getStatusLabel = (t: AppTranslate, status: RunStatus) => t(`status.
 export const getTriggerLabel = (t: AppTranslate, trigger: RunTrigger) => t(`trigger.${trigger}`);
 export const getErrorKindLabel = (t: AppTranslate, kind: RunErrorKind) => t(`errorKind.${kind}`);
 export const getSessionModeLabel = (t: AppTranslate, mode: AgentSessionMode) => t(`sessionMode.${mode}`);
+export const getArchiveStatusLabel = (t: AppTranslate, status: RunArchiveStatus) => t(`archiveStatus.${status}`);
 export const errorMessage = formatErrorMessage;
 export const formatMinutePreset = (minutes: number) =>
   minutes >= 60 && minutes % 60 === 0 ? `${minutes / 60}h` : `${minutes}m`;
@@ -338,6 +340,7 @@ export function ChipButton({
   theme,
   size = "md",
   role = "button",
+  disabled = false,
   style,
 }: {
   label: string;
@@ -346,6 +349,7 @@ export function ChipButton({
   theme: PluginTheme;
   size?: "sm" | "md";
   role?: "button" | "checkbox";
+  disabled?: boolean;
   style?: ViewStyle;
 }) {
   const form = createFormStyles(theme);
@@ -353,15 +357,19 @@ export function ChipButton({
   return (
     <Pressable
       accessibilityRole={role}
-      accessibilityState={role === "checkbox" ? { checked: active } : { selected: active }}
+      accessibilityState={
+        role === "checkbox" ? { checked: active, disabled } : { selected: active, disabled }
+      }
+      disabled={disabled}
       onPress={onPress}
       style={[
-        form.chip(active),
+        form.chip(active && !disabled),
         small ? { paddingHorizontal: 8, paddingVertical: 4 } : { paddingHorizontal: 9, paddingVertical: 5 },
+        disabled ? { opacity: 0.45 } : undefined,
         style,
       ]}
     >
-      <Text style={small ? { ...form.chipText(active), fontSize: 11 } : form.chipText(active)}>
+      <Text style={small ? { ...form.chipText(active && !disabled), fontSize: 11 } : form.chipText(active && !disabled)}>
         {label}
       </Text>
     </Pressable>
@@ -1480,6 +1488,71 @@ export function JobListRow({
       </View>
     </Pressable>
   );
+}
+
+export function RunArchiveNotice({
+  archiveStatus,
+  archiveNote,
+  t,
+  theme,
+  borderRadius = 8,
+}: {
+  archiveStatus: RunArchiveStatus | null | undefined;
+  archiveNote: string | null | undefined;
+  t: AppTranslate;
+  theme: PluginTheme;
+  borderRadius?: number;
+}) {
+  if (!archiveStatus) return null;
+  if (archiveStatus === "blocked" || archiveStatus === "failed") {
+    const toneColor = archiveStatus === "failed" ? theme.colors.statusDanger : theme.colors.statusWarning;
+    const title =
+      archiveStatus === "blocked"
+        ? t("history.archiveBlockedTitle")
+        : t("history.archiveFailedTitle");
+    return (
+      <View
+        style={{
+          backgroundColor: theme.colors.surface2,
+          borderRadius,
+          borderLeftWidth: 3,
+          borderLeftColor: toneColor,
+          paddingHorizontal: 10,
+          paddingVertical: 8,
+          gap: 3,
+        }}
+      >
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+          <Icon name="AlertTriangle" size={12} color={toneColor} />
+          <Text style={{ color: toneColor, fontSize: 11, fontWeight: "600", flexShrink: 1 }}>
+            {title}
+          </Text>
+        </View>
+        {archiveNote ? (
+          <Text selectable style={{ color: theme.colors.foregroundMuted, fontSize: 11, lineHeight: 16 }}>
+            {archiveNote}
+          </Text>
+        ) : null}
+      </View>
+    );
+  }
+  if (archiveStatus === "archived" && archiveNote) {
+    return (
+      <View
+        style={{
+          backgroundColor: theme.colors.surface2,
+          borderRadius,
+          paddingHorizontal: 10,
+          paddingVertical: 7,
+        }}
+      >
+        <Text selectable style={{ color: theme.colors.foregroundMuted, fontSize: 11, lineHeight: 16 }}>
+          {archiveNote}
+        </Text>
+      </View>
+    );
+  }
+  return null;
 }
 
 export function RunRawLogBox({

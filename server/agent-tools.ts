@@ -7,6 +7,7 @@ import {
   AUTOMATION_RUN_LABEL,
   AUTOMATION_SESSION_MODE_LABEL,
   AgentSessionModeSchema,
+  AgentWorkspaceIsolationSchema,
   CanonicalNotifyPolicySchema,
   DEFAULT_AGENT_TIMEOUT_MS,
   DEFAULT_PRE_RUN_TIMEOUT_MS,
@@ -21,7 +22,9 @@ import {
   TriggerProviderSchema,
   TriggerResourceSchema,
   resolveAgentSessionMode,
+  resolveAgentWorkspaceIsolation,
   resolveEffectiveAllowSelfDelete,
+  resolveEffectiveArchiveOnFinish,
   resolveEffectiveSilentWhenIdle,
 } from "../shared/schema";
 import type { AutomationService } from "./service";
@@ -73,10 +76,13 @@ export const AUTOMATIONS_SYSTEM_PROMPT =
   "For `mode: \"agent\"`, `sessionMode` supports `\"fresh\"` (default: new background session per run), " +
   "`\"reuse_own\"` (a job-owned persistent background session reused across runs; reset via `automations_update` or `automations_triggers_update` with `resetSession: true`), " +
   "and `\"existing_agent\"` (continue an existing Paseo session by `targetAgentId`; incompatible with `silentWhenIdle`, use `preRunCommand` for zero-token gating). " +
+  "For `fresh` agent runs, `archiveOnFinish` defaults to `true`: each finished run (completed, silent_idle, failed, or cancelled) archives its temporary background workspace/session without `force` while keeping the recurring job enabled and History/logs preserved; if Paseo archive safeguards or plugin warnings block archival, the workspace stays unarchived and the warning is recorded in History and the run log (set `archiveOnFinish: false` to keep workspaces). " +
+  "For `fresh` runs, `isolation` supports `\"local\"` (default, existing directory) or `\"worktree\"` (isolated git worktree branched off `cwd`, with optional `baseBranch` ref); `modeId` optionally overrides the provider interaction mode per job. " +
   "Set `allowSelfDelete: true` only when the user wants a `fresh`/`reuse_own` job to delete or pause itself once it is no longer needed. " +
   "Set `notifyPolicy` (`\"on_result\"` default — notifies on output or failure, with optional silent-when-idle suppression; `\"history_only\"` — notifications off, history only, disables silent-when-idle) to control Paseo desktop, web, and mobile push notifications. " +
   "Use the unified `automations_list`, `automations_get`, `automations_update`, `automations_toggle`, `automations_run_now`, `automations_cancel`, `automations_delete`, `automations_runs`, and `automations_run_log` tools across both time-scheduled and event-triggered jobs " +
   "(deletion only stops future triggers — in-flight runs finish naturally, and History keeps the deleted job's runs/logs from the last 30 days by default, counted from each run's start time). " +
+  "Note: Paseo Automations does not yet mirror Paseo's native schedule `maxRuns` or `expiresIn` caps (use `once`, `allowSelfDelete`, or explicit pausing/deletion instead when default scheduler takeover is active). " +
   "Keep using Paseo's native `create_heartbeat` / `delete_heartbeat` ONLY for lightweight reminders that wake up THIS current conversation session without full automation scheduling, preRun gating, or run history.";
 
 const SharedExecutionFlatFields = {
@@ -112,10 +118,25 @@ const SharedExecutionFlatFields = {
   provider: z.string().optional().describe("Optional Paseo provider ID override"),
   model: z.string().optional().describe("Optional model ID override"),
   thinking: z.string().optional().describe("Optional thinking level override"),
+  modeId: z
+    .string()
+    .optional()
+    .describe("Optional per-job Paseo provider interaction mode ID override (defaults to global default or Auto unattended mode; cleared if provider changes without specifying modeId)"),
   silentWhenIdle: z.boolean().optional().describe("When true and notifications are enabled, injects `automation_notify` and suppresses idle runs (default true for `fresh`/`reuse_own` with `notifyPolicy: \"on_result\"`; unsupported for `existing_agent` and disabled when `notifyPolicy` is `history_only`)"),
   sessionMode: AgentSessionModeSchema.optional().describe("Agent session mode: `fresh` (default), `reuse_own`, or `existing_agent`"),
   targetAgentId: z.string().optional().describe("Target Paseo agent ID (required when sessionMode is `existing_agent`)"),
   allowSelfDelete: z.boolean().optional().describe("Let this job's own runs delete or pause this job via `automation_finish_self` (default false; `fresh`/`reuse_own` only). Changing it resets a bound `reuse_own` session"),
+  archiveOnFinish: z
+    .boolean()
+    .optional()
+    .describe("Whether `fresh` runs archive their background workspace/session when finished without `force` (default true; `fresh` only; safeguards/warnings leave the workspace unarchived and record the reason in History/log)"),
+  isolation: AgentWorkspaceIsolationSchema
+    .optional()
+    .describe("Workspace isolation for `fresh` runs: `local` (default, existing directory) or `worktree` (isolated git worktree branched off `cwd`; `fresh` only)"),
+  baseBranch: z
+    .string()
+    .optional()
+    .describe("Optional base git ref when `isolation` is `worktree` (e.g. `origin/main` or `refs/heads/main`; `fresh` + `worktree` only)"),
   preRunCommand: z.string().optional().describe("Optional zero-token shell gate command run before spawning the agent"),
   preRunCwd: z.string().optional().describe("Optional working directory for preRunCommand"),
   preRunTimeoutMs: z
@@ -253,6 +274,14 @@ function createManagementTools(
               ...(job.mode === "agent"
                 ? {
                     sessionMode: resolveAgentSessionMode(job.agent),
+                    ...(job.agent?.modeId ? { modeId: job.agent.modeId } : {}),
+                    ...(resolveAgentSessionMode(job.agent) === "fresh"
+                      ? {
+                          isolation: resolveAgentWorkspaceIsolation(job.agent),
+                          archiveOnFinish: resolveEffectiveArchiveOnFinish(job),
+                          ...(job.agent?.baseBranch ? { baseBranch: job.agent.baseBranch } : {}),
+                        }
+                      : {}),
                     ...(job.persistentAgentId ? { persistentAgentId: job.persistentAgentId } : {}),
                     ...(job.agent?.targetAgentId ? { targetAgentId: job.agent.targetAgentId } : {}),
                   }
@@ -265,6 +294,9 @@ function createManagementTools(
                     startedAt: lastRun.startedAt,
                     summary: lastRun.summary,
                     ...(lastRun.errorKind ? { errorKind: lastRun.errorKind } : {}),
+                    ...(lastRun.workspaceId ? { workspaceId: lastRun.workspaceId } : {}),
+                    ...(lastRun.archiveStatus ? { archiveStatus: lastRun.archiveStatus } : {}),
+                    ...(lastRun.archiveNote ? { archiveNote: lastRun.archiveNote } : {}),
                   }
                 : null,
             }));
@@ -427,7 +459,13 @@ function createManagementTools(
               result.runs.length === 0
                 ? "No matching automation runs found."
                 : result.runs
-                    .map((r) => `- [${r.status}${r.errorKind ? `:${r.errorKind}` : ""}] ${r.jobName} (${r.id}) · ${r.startedAt} · ${r.summary}`)
+                    .map((r) => {
+                      const archiveMarker =
+                        r.archiveStatus === "blocked" || r.archiveStatus === "failed"
+                          ? ` · archive:${r.archiveStatus}${r.archiveNote ? ` (${r.archiveNote})` : ""}`
+                          : "";
+                      return `- [${r.status}${r.errorKind ? `:${r.errorKind}` : ""}] ${r.jobName} (${r.id}) · ${r.startedAt} · ${r.summary}${archiveMarker}`;
+                    })
                     .join("\n"),
             structuredContent: result,
           }),

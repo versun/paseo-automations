@@ -168,10 +168,19 @@ export const AgentSessionModeSchema = z.enum([
 
 export type AgentSessionMode = z.infer<typeof AgentSessionModeSchema>;
 
+export const AgentWorkspaceIsolationSchema = z.enum(["local", "worktree"]);
+
+export type AgentWorkspaceIsolation = z.infer<typeof AgentWorkspaceIsolationSchema>;
+
+export const RunArchiveStatusSchema = z.enum(["archived", "blocked", "failed", "kept"]);
+
+export type RunArchiveStatus = z.infer<typeof RunArchiveStatusSchema>;
+
 export const AgentExecutionSchema = z.object({
   provider: z.string().min(1).optional(),
   model: z.string().optional(),
   thinking: z.string().optional(),
+  modeId: z.string().optional(),
   cwd: z.string().optional(),
   prompt: z.string().min(1),
   preRun: PreRunGateSchema.optional(),
@@ -181,6 +190,12 @@ export const AgentExecutionSchema = z.object({
   targetAgentId: z.string().min(1).optional(),
   /** Opt-in: lets this job's own `fresh`/`reuse_own` runs delete or pause this job (never other jobs). */
   allowSelfDelete: z.boolean().optional(),
+  /** Whether `fresh` runs archive their background workspace when finished (effective default true). */
+  archiveOnFinish: z.boolean().optional(),
+  /** Workspace isolation for `fresh` runs (`"local"` default, or `"worktree"`). */
+  isolation: AgentWorkspaceIsolationSchema.optional(),
+  /** Optional base git ref when `isolation` is `"worktree"` (e.g. `origin/main` or `refs/heads/main`). */
+  baseBranch: z.string().optional(),
 });
 
 export type AgentExecution = z.infer<typeof AgentExecutionSchema>;
@@ -191,20 +206,37 @@ export function resolveAgentSessionMode(
   return agent?.sessionMode ?? "fresh";
 }
 
+export function resolveAgentWorkspaceIsolation(
+  agent: Pick<AgentExecution, "isolation"> | null | undefined,
+): AgentWorkspaceIsolation {
+  return agent?.isolation ?? "local";
+}
+
+export function resolveEffectiveArchiveOnFinish(
+  job: Pick<AutomationJob, "mode" | "agent">,
+): boolean {
+  return (
+    job.mode === "agent" &&
+    resolveAgentSessionMode(job.agent) === "fresh" &&
+    job.agent?.archiveOnFinish !== false
+  );
+}
+
 /**
  * Returns true when an agent configuration change invalidates a bound `reuse_own`
- * persistent session (working directory, provider/model/thinking, silent-when-idle
+ * persistent session (working directory, provider/model/thinking/mode, silent-when-idle
  * system prompt state, or self-delete tool availability changed).
  */
 export function hasPersistentSessionConfigChanged(
-  prev: Pick<AgentExecution, "cwd" | "provider" | "model" | "thinking" | "silentWhenIdle" | "allowSelfDelete"> | null | undefined,
-  next: Pick<AgentExecution, "cwd" | "provider" | "model" | "thinking" | "silentWhenIdle" | "allowSelfDelete"> | null | undefined,
+  prev: Pick<AgentExecution, "cwd" | "provider" | "model" | "thinking" | "modeId" | "silentWhenIdle" | "allowSelfDelete"> | null | undefined,
+  next: Pick<AgentExecution, "cwd" | "provider" | "model" | "thinking" | "modeId" | "silentWhenIdle" | "allowSelfDelete"> | null | undefined,
 ): boolean {
   return (
     (prev?.cwd?.trim() ?? "") !== (next?.cwd?.trim() ?? "") ||
     (prev?.provider?.trim() ?? "") !== (next?.provider?.trim() ?? "") ||
     (prev?.model?.trim() ?? "") !== (next?.model?.trim() ?? "") ||
     (prev?.thinking?.trim() ?? "") !== (next?.thinking?.trim() ?? "") ||
+    (prev?.modeId?.trim() ?? "") !== (next?.modeId?.trim() ?? "") ||
     Boolean(prev?.silentWhenIdle) !== Boolean(next?.silentWhenIdle) ||
     Boolean(prev?.allowSelfDelete) !== Boolean(next?.allowSelfDelete)
   );
@@ -379,6 +411,9 @@ export const AutomationRunSchema = z.object({
   skipReason: SkipReasonSchema.optional(),
   exitCode: z.number().int().nullable().optional(),
   agentId: z.string().nullable().optional(),
+  workspaceId: z.string().nullable().optional(),
+  archiveStatus: RunArchiveStatusSchema.nullable().optional(),
+  archiveNote: z.string().nullable().optional(),
   summary: z.string(),
   resultText: z.string().nullable().optional(),
   error: z.string().nullable().optional(),
