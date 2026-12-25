@@ -918,3 +918,116 @@ test("editor draft validation supports independent >1h timeouts up to 24h while 
   assert.equal(preRunTooHigh.ok, false);
   if (!preRunTooHigh.ok) assert.match(preRunTooHigh.error, /"min":1,"max":86400/);
 });
+
+test("editor draft form handles agentModeId, agentArchiveOnFinish, agentIsolation, and agentBaseBranch cleanly", () => {
+  const opts = {
+    connections: [SAMPLE_CONNECTION],
+    defaultTimeZone: "Asia/Shanghai",
+    t: fakeT,
+    locale: "en",
+  };
+
+  // 1. New draft defaults: archiveOnFinish=true, isolation="local", baseBranch="", modeId=""
+  const newDraft = buildFormState(null, "Asia/Shanghai", [SAMPLE_CONNECTION], "trigger");
+  assert.equal(newDraft.agentModeId, "");
+  assert.equal(newDraft.agentArchiveOnFinish, true);
+  assert.equal(newDraft.agentIsolation, "local");
+  assert.equal(newDraft.agentBaseBranch, "");
+
+  // 2. Round-trip fresh job with worktree + cwd + baseBranch + archiveOnFinish=false + modeId
+  const freshWorktreeJob: AutomationJob = {
+    ...SAMPLE_EVENT_JOB,
+    agent: {
+      ...SAMPLE_EVENT_JOB.agent!,
+      cwd: "/repo/app",
+      modeId: "plan",
+      archiveOnFinish: false,
+      isolation: "worktree",
+      baseBranch: "origin/main",
+    },
+  };
+  const loaded = buildFormState(freshWorktreeJob, "Asia/Shanghai", [SAMPLE_CONNECTION]);
+  assert.equal(loaded.agentModeId, "plan");
+  assert.equal(loaded.agentArchiveOnFinish, false);
+  assert.equal(loaded.agentIsolation, "worktree");
+  assert.equal(loaded.agentBaseBranch, "origin/main");
+
+  const composed = composeValidatedDraft(loaded, freshWorktreeJob, opts);
+  assert.equal(composed.ok, true);
+  if (composed.ok) {
+    assert.equal(composed.draft.agent?.cwd, "/repo/app");
+    assert.equal(composed.draft.agent?.modeId, "plan");
+    assert.equal(composed.draft.agent?.archiveOnFinish, false);
+    assert.equal(composed.draft.agent?.isolation, "worktree");
+    assert.equal(composed.draft.agent?.baseBranch, "origin/main");
+  }
+
+  // Worktree isolation rejects missing/blank cwd
+  const missingCwdWorktree = composeValidatedDraft({ ...loaded, agentCwd: "   " }, freshWorktreeJob, opts);
+  assert.deepEqual(missingCwdWorktree, { ok: false, error: "editor.error.worktreeCwdRequired" });
+
+  // 3. Switching fresh -> reuse_own drops fresh-only fields while preserving modeId; switching -> existing_agent drops all four
+  const asReuse = composeValidatedDraft({ ...loaded, agentSessionMode: "reuse_own" }, freshWorktreeJob, opts);
+  assert.equal(asReuse.ok, true);
+  if (asReuse.ok) {
+    assert.equal(asReuse.draft.agent?.modeId, "plan");
+    assert.equal(asReuse.draft.agent?.archiveOnFinish, undefined);
+    assert.equal(asReuse.draft.agent?.isolation, undefined);
+    assert.equal(asReuse.draft.agent?.baseBranch, undefined);
+  }
+  const asExisting = composeValidatedDraft(
+    { ...loaded, agentSessionMode: "existing_agent", agentTargetAgentId: "agt_1" },
+    freshWorktreeJob,
+    opts,
+  );
+  assert.equal(asExisting.ok, true);
+  if (asExisting.ok) {
+    assert.equal(asExisting.draft.agent?.modeId, undefined);
+    assert.equal(asExisting.draft.agent?.archiveOnFinish, undefined);
+    assert.equal(asExisting.draft.agent?.isolation, undefined);
+    assert.equal(asExisting.draft.agent?.baseBranch, undefined);
+  }
+
+  // 4. Switching worktree -> local drops baseBranch
+  const asLocal = composeValidatedDraft({ ...loaded, agentIsolation: "local" }, freshWorktreeJob, opts);
+  assert.equal(asLocal.ok, true);
+  if (asLocal.ok) {
+    assert.equal(asLocal.draft.agent?.isolation, "local");
+    assert.equal(asLocal.draft.agent?.baseBranch, undefined);
+  }
+
+  // 5. snapshotDraft masks inactive fields so previewing and returning does not leak dirty state
+  const localFreshInitial = buildFormState(SAMPLE_EVENT_JOB, "Asia/Shanghai", [SAMPLE_CONNECTION]);
+  const localFreshBaseline = snapshotDraft(localFreshInitial);
+  const previewWorktree: EditorFormState = {
+    ...localFreshInitial,
+    agentIsolation: "worktree",
+    agentBaseBranch: "origin/develop",
+  };
+  assert.notEqual(snapshotDraft(previewWorktree), localFreshBaseline);
+  assert.equal(
+    snapshotDraft({ ...previewWorktree, agentIsolation: "local" }),
+    localFreshBaseline,
+    "returning from worktree to local must mask agentBaseBranch so draft is clean",
+  );
+
+  const reuseJob: AutomationJob = {
+    ...SAMPLE_EVENT_JOB,
+    agent: { ...SAMPLE_EVENT_JOB.agent!, sessionMode: "reuse_own" },
+  };
+  const reuseInitial = buildFormState(reuseJob, "Asia/Shanghai", [SAMPLE_CONNECTION]);
+  const reuseBaseline = snapshotDraft(reuseInitial);
+  const previewFreshFromReuse: EditorFormState = {
+    ...reuseInitial,
+    agentSessionMode: "fresh",
+    agentIsolation: "worktree",
+    agentBaseBranch: "origin/main",
+    agentArchiveOnFinish: false,
+  };
+  assert.notEqual(snapshotDraft(previewFreshFromReuse), reuseBaseline);
+  assert.equal(
+    snapshotDraft({ ...previewFreshFromReuse, agentSessionMode: "reuse_own" }),
+    reuseBaseline,
+    "returning to reuse_own must mask fresh-only workspace fields so draft is clean",
+  );
+});

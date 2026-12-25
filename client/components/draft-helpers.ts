@@ -17,7 +17,9 @@ import {
   isNotifyEnabled,
   normalizeNotifyPolicy,
   resolveAgentSessionMode,
+  resolveAgentWorkspaceIsolation,
   type AgentSessionMode,
+  type AgentWorkspaceIsolation,
   type AutomationJob,
   type AutomationJobDraft,
   type CanonicalNotifyPolicy,
@@ -73,7 +75,11 @@ export interface EditorFormState extends TriggerScheduleDraftFields {
   agentProvider: string;
   agentModel: string;
   agentThinking: string;
+  agentModeId: string;
   agentCwd: string;
+  agentIsolation: AgentWorkspaceIsolation;
+  agentBaseBranch: string;
+  agentArchiveOnFinish: boolean;
   preRunCommand: string;
   preRunTimeoutSec: string;
   preRunInjectOutput: boolean;
@@ -166,11 +172,17 @@ export const snapshotDraft = (v: EditorFormState): string => {
   const maskedNotify = isNotifyEnabled(v.notifyPolicy)
     ? maskedSchedule
     : { ...maskedSchedule, skipOnEmptyOutput: false, silentWhenIdle: false };
-  const masked =
+  const maskedSession =
     v.mode !== "agent" || v.agentSessionMode === "existing_agent"
-      ? { ...maskedNotify, agentAllowSelfDelete: false }
+      ? { ...maskedNotify, agentAllowSelfDelete: false, agentModeId: "" }
       : maskedNotify;
-  return JSON.stringify(masked);
+  const maskedFresh =
+    v.mode !== "agent" || v.agentSessionMode !== "fresh"
+      ? { ...maskedSession, agentArchiveOnFinish: true, agentIsolation: "local" as const, agentBaseBranch: "" }
+      : v.agentIsolation !== "worktree"
+        ? { ...maskedSession, agentBaseBranch: "" }
+        : maskedSession;
+  return JSON.stringify(maskedFresh);
 };
 
 export const canAllowPastOnce = (job: AutomationJob | null): boolean =>
@@ -257,7 +269,11 @@ export function buildFormState(
     agentProvider: agent?.provider ?? "",
     agentModel: agent?.model ?? "",
     agentThinking: agent?.thinking ?? "",
+    agentModeId: agent?.modeId ?? "",
     agentCwd: agent?.cwd ?? "",
+    agentIsolation: resolveAgentWorkspaceIsolation(agent),
+    agentBaseBranch: agent?.baseBranch ?? "",
+    agentArchiveOnFinish: agent?.archiveOnFinish ?? true,
     preRunCommand: agent?.preRun?.command ?? "",
     preRunTimeoutSec: msToSecText(agent?.preRun?.timeoutMs ?? DEFAULT_PRE_RUN_TIMEOUT_MS),
     preRunInjectOutput: agent?.preRun?.injectOutput ?? true,
@@ -373,7 +389,10 @@ function buildExecutionFields(
 
   if (!values.agentPrompt.trim()) return { ok: false, error: t("editor.error.promptRequired") };
   const isExisting = values.agentSessionMode === "existing_agent";
+  const isFresh = values.agentSessionMode === "fresh";
+  const isWorktree = isFresh && values.agentIsolation === "worktree";
   if (isExisting && !values.agentTargetAgentId.trim()) return { ok: false, error: t("editor.error.targetAgentIdRequired") };
+  if (isWorktree && !values.agentCwd.trim()) return { ok: false, error: t("editor.error.worktreeCwdRequired") };
   const agentTimeout = parseStrictInt(
     values.agentTimeoutSec,
     t("editor.field.agentTimeout"),
@@ -408,6 +427,7 @@ function buildExecutionFields(
         provider: values.agentProvider.trim() || undefined,
         model: values.agentModel.trim() || undefined,
         thinking: values.agentThinking.trim() || undefined,
+        modeId: !isExisting ? values.agentModeId.trim() || undefined : undefined,
         cwd: values.agentCwd.trim() || undefined,
         prompt: values.agentPrompt.trim(),
         preRun,
@@ -416,6 +436,9 @@ function buildExecutionFields(
         sessionMode: values.agentSessionMode,
         targetAgentId: isExisting ? values.agentTargetAgentId.trim() : undefined,
         allowSelfDelete: !isExisting && values.agentAllowSelfDelete ? true : undefined,
+        archiveOnFinish: isFresh ? values.agentArchiveOnFinish : undefined,
+        isolation: isFresh ? values.agentIsolation : undefined,
+        baseBranch: isWorktree ? values.agentBaseBranch.trim() || undefined : undefined,
       },
     },
   };

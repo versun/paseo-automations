@@ -252,6 +252,7 @@
     "notifyGlobalDisabledWarning": "Paseo push is currently off in Settings → Advanced.",
     "notifyHostUnavailableWarning": "Paseo push notifications are unavailable on this host.",
     "agentCwdPlaceholder": "Working dir (optional)",
+    "agentWorktreeCwdPlaceholder": "Git repo path (required for worktree)",
     "createJob": "Create",
     "updatedToast": "Automation updated",
     "updatedSessionResetToast": "Automation updated (persistent session reset)",
@@ -270,6 +271,7 @@
       "scriptRequired": "Please enter a script path or command",
       "promptRequired": "Please enter the Agent prompt",
       "targetAgentIdRequired": "Please enter the target Paseo agent ID",
+      "worktreeCwdRequired": "Please enter the Git repository path (working dir) for worktree isolation",
       "invalidSkipCode": "Silent skip exit codes contain an invalid integer: {{token}}"
     }
   },

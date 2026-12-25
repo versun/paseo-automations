@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import type { PaseoApi } from "@getpaseo/client";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
@@ -418,6 +419,14 @@ test("invariant: runner creates background workspaces without setting background
           workspaceCalls.push(opts);
           return {
             id: "wks_bg_1",
+            async archive() {
+              return {
+                requestId: "req_arch",
+                workspaceId: "wks_bg_1",
+                archivedAt: "2026-12-25T05:00:00.000Z",
+                error: null,
+              };
+            },
             agents: {
               async create(agentOpts: Record<string, unknown>) {
                 agentCalls.push(agentOpts);
@@ -515,7 +524,42 @@ test("invariant: runner creates background workspaces without setting background
       true,
       "main agent inside background workspace must NOT set background: true",
     );
+    const finished = await storage.getRun(job.id, launched.id);
+    assert.equal(finished?.workspaceId, "wks_bg_1");
+    assert.equal(finished?.archiveStatus, "archived");
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("invariant: fallback connection enables workspace_archive_warnings, runner never force-archives, and OVERVIEW docs forbid install commands", () => {
+  const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
+
+  const connectionSrc = readFileSync(join(root, "server/connection.ts"), "utf8");
+  assert.match(
+    connectionSrc,
+    /capabilities:\s*\{\s*workspace_archive_warnings:\s*true\s*\}/,
+    "fallback createHostClient must opt into workspace_archive_warnings capability",
+  );
+  assert.equal(
+    connectionSrc.includes("@getpaseo/protocol"),
+    false,
+    "server/connection.ts must not import @getpaseo/protocol directly",
+  );
+
+  const runnerSrc = readFileSync(join(root, "server/runner.ts"), "utf8");
+  assert.equal(
+    /\.archive\(\s*\{[^}]*force\s*:\s*true/.test(runnerSrc),
+    false,
+    "server/runner.ts must never force-bypass Paseo archive safeguards",
+  );
+
+  for (const docName of ["OVERVIEW.md", "OVERVIEW.zh-CN.md"]) {
+    const content = readFileSync(join(root, docName), "utf8");
+    assert.equal(
+      /\bpaseo\s+plugin\s+add\b|\bnpm\s+install\b|\bnpm\s+i\b/.test(content),
+      false,
+      `${docName} must never contain install commands (paseo plugin add / npm install / npm i)`,
+    );
   }
 });

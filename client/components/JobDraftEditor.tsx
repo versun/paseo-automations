@@ -89,6 +89,10 @@ const SESSION_MODES = [
   ["reuse_own", "editor.sessionShort.reuse_own"],
   ["existing_agent", "editor.sessionShort.existing_agent"],
 ] as const;
+const ISOLATION_MODES = [
+  ["local", "editor.isolation.local"],
+  ["worktree", "editor.isolation.worktree"],
+] as const;
 
 export interface JobDraftForm {
   values: EditorFormState;
@@ -416,6 +420,7 @@ export function useJobDraftForm({
           provider: values.agentProvider,
           model: values.agentModel,
           thinking: values.agentThinking,
+          modeId: values.agentModeId,
           silentWhenIdle: effectiveSilentWhenIdle,
           allowSelfDelete: values.agentAllowSelfDelete,
         },
@@ -810,6 +815,8 @@ export function DraftAdvancedPanel({
   const formStyle = createFormStyles(theme);
   const values = form.values;
   const isExistingSession = values.agentSessionMode === "existing_agent";
+  const isFreshSession = values.agentSessionMode === "fresh";
+  const isWorktree = isFreshSession && values.agentIsolation === "worktree";
   const notifyEnabled = isNotifyEnabled(values.notifyPolicy);
   const notifyWarning = !notifyEnabled
     ? null
@@ -918,9 +925,15 @@ export function DraftAdvancedPanel({
                 provider={values.agentProvider}
                 model={values.agentModel}
                 thinking={values.agentThinking}
+                modeId={values.agentModeId}
                 defaultAgent={defaultAgent}
                 onChange={(next) =>
-                  form.patchValues({ agentProvider: next.provider, agentModel: next.model, agentThinking: next.thinking })
+                  form.patchValues({
+                    agentProvider: next.provider,
+                    agentModel: next.model,
+                    agentThinking: next.thinking,
+                    agentModeId: next.modeId ?? "",
+                  })
                 }
                 theme={theme}
               />
@@ -929,7 +942,7 @@ export function DraftAdvancedPanel({
                   code
                   value={values.agentCwd}
                   onChangeText={form.bindText("agentCwd")}
-                  placeholder={t("editor.agentCwdPlaceholder")}
+                  placeholder={isWorktree ? t("editor.agentWorktreeCwdPlaceholder") : t("editor.agentCwdPlaceholder")}
                   theme={theme}
                   style={{ flex: 1, minWidth: 140 }}
                 />
@@ -945,6 +958,33 @@ export function DraftAdvancedPanel({
                   />
                 </View>
               </View>
+              <FieldRow label={t("editor.isolationLabel")} theme={theme} wrap gap={8} dimmed={!isFreshSession}>
+                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 5 }}>
+                  {ISOLATION_MODES.map(([isoKey, labelKey]) => (
+                    <ChipButton
+                      key={isoKey}
+                      label={t(labelKey)}
+                      active={isFreshSession ? values.agentIsolation === isoKey : isoKey === "local"}
+                      disabled={!isFreshSession}
+                      onPress={() => form.setField("agentIsolation", isoKey)}
+                      theme={theme}
+                    />
+                  ))}
+                </View>
+              </FieldRow>
+              {isWorktree ? (
+                <FieldRow label={t("editor.baseBranchLabel")} theme={theme}>
+                  <CompactTextInput
+                    code
+                    value={values.agentBaseBranch}
+                    onChangeText={form.bindText("agentBaseBranch")}
+                    placeholder={t("editor.baseBranchPlaceholder")}
+                    accessibilityLabel={t("editor.baseBranchLabel")}
+                    theme={theme}
+                    style={{ flex: 1, maxWidth: "68%" }}
+                  />
+                </FieldRow>
+              ) : null}
             </>
           )}
 
@@ -1031,15 +1071,26 @@ export function DraftAdvancedPanel({
           </Text>
         ) : null}
         {values.mode === "agent" ? (
-          <FieldRow label={t("editor.allowSelfDelete")} theme={theme} dimmed={isExistingSession}>
-            <ToggleSwitch
-              value={isExistingSession ? false : values.agentAllowSelfDelete}
-              disabled={isExistingSession}
-              onToggle={() => form.setField("agentAllowSelfDelete", !values.agentAllowSelfDelete)}
-              theme={theme}
-              accessibilityLabel={t("editor.allowSelfDelete")}
-            />
-          </FieldRow>
+          <>
+            <FieldRow label={t("editor.archiveOnFinish")} theme={theme} dimmed={!isFreshSession}>
+              <ToggleSwitch
+                value={isFreshSession ? values.agentArchiveOnFinish : false}
+                disabled={!isFreshSession}
+                onToggle={() => form.setField("agentArchiveOnFinish", !values.agentArchiveOnFinish)}
+                theme={theme}
+                accessibilityLabel={t("editor.archiveOnFinish")}
+              />
+            </FieldRow>
+            <FieldRow label={t("editor.allowSelfDelete")} theme={theme} dimmed={isExistingSession}>
+              <ToggleSwitch
+                value={isExistingSession ? false : values.agentAllowSelfDelete}
+                disabled={isExistingSession}
+                onToggle={() => form.setField("agentAllowSelfDelete", !values.agentAllowSelfDelete)}
+                theme={theme}
+                accessibilityLabel={t("editor.allowSelfDelete")}
+              />
+            </FieldRow>
+          </>
         ) : null}
         {form.willResetPersistentSession ? (
           <Text style={{ color: theme.colors.statusWarning, fontSize: 11 }}>

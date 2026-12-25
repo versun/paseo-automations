@@ -251,6 +251,7 @@
     "notifyGlobalDisabledWarning": "当前已在「设置 → 高级」中关闭 Paseo 推送。",
     "notifyHostUnavailableWarning": "当前宿主机暂不支持 Paseo 推送通知。",
     "agentCwdPlaceholder": "工作目录（可选）",
+    "agentWorktreeCwdPlaceholder": "目标 Git 仓库路径（Worktree 必填）",
     "createJob": "创建",
     "updatedToast": "任务已更新",
     "updatedSessionResetToast": "任务已更新（已重置持久会话）",
@@ -269,6 +270,7 @@
       "scriptRequired": "请输入要执行的脚本或命令",
       "promptRequired": "请输入 Agent 的 Prompt 指令",
       "targetAgentIdRequired": "请填写目标会话 ID",
+      "worktreeCwdRequired": "使用 Worktree 隔离时请填写目标 Git 仓库的工作目录",
       "invalidSkipCode": "静默跳过退出码包含非法整数：{{token}}"
     }
   },

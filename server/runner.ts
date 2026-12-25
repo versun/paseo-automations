@@ -25,7 +25,9 @@ import {
   AUTOMATION_SESSION_MODE_LABEL,
   hasPersistentSessionConfigChanged,
   resolveAgentSessionMode,
+  resolveAgentWorkspaceIsolation,
   resolveEffectiveAllowSelfDelete,
+  resolveEffectiveArchiveOnFinish,
   resolveEffectiveSilentWhenIdle,
   resolveEffectiveSkipOnEmptyOutput,
   type AgentExecution,
@@ -33,6 +35,7 @@ import {
   type AutomationJob,
   type AutomationRun,
   type PluginSettings,
+  type RunArchiveStatus,
   type RunErrorKind,
   type RunTrigger,
   type ScheduleRule,
@@ -121,6 +124,56 @@ const formatExplicitNotifications = (records: ExplicitNotificationRecord[]) =>
 const buildProcessEnv = (settings: PluginSettings, extraEnv?: Record<string, string>) =>
   withStandardPath({ PYTHONUTF8: "1", PASEO_AUTOMATIONS_SCRIPTS_DIR: resolveScriptsDir(settings.scriptsDir), ...extraEnv });
 const isTargetMissingError = (error: unknown) => TARGET_MISSING_RE.test(formatErrorMessage(error));
+
+interface ArchiveWarningLike {
+  message: string;
+  plugin?: { id?: string; name?: string };
+}
+
+interface ArchiveResultLike {
+  archivedAt?: string | null;
+  error?: string | null;
+  canceled?: boolean;
+  warnings?: ArchiveWarningLike[];
+  directoryLeftBehind?: { path?: string; reason?: string };
+}
+
+async function archiveWorkspaceSafely(
+  workspaceHandle: PaseoWorkspaceHandle,
+): Promise<{ archiveStatus: RunArchiveStatus; archiveNote: string | null }> {
+  if (typeof workspaceHandle.archive !== "function") {
+    return { archiveStatus: "failed", archiveNote: "Workspace archive API is unavailable." };
+  }
+  try {
+    // Intentionally never pass `{ force: true }` so Paseo's archive safeguards and plugin hooks stay in effect.
+    const res = (await workspaceHandle.archive()) as ArchiveResultLike | null | undefined;
+    const warnings = Array.isArray(res?.warnings)
+      ? res.warnings.filter((w): w is ArchiveWarningLike => Boolean(w && typeof w.message === "string" && w.message.trim()))
+      : [];
+    const leftBehind = res?.directoryLeftBehind;
+    if (res?.archivedAt != null) {
+      const archiveNote = leftBehind?.path
+        ? `Workspace archived, directory preserved (${leftBehind.path})${leftBehind.reason ? `: ${leftBehind.reason}` : ""}`
+        : null;
+      return { archiveStatus: "archived", archiveNote };
+    }
+    if (warnings.length > 0) {
+      const archiveNote = warnings
+        .map((w) => (w.plugin?.name ? `[${w.plugin.name}] ${w.message}` : w.message))
+        .join("; ");
+      return { archiveStatus: "blocked", archiveNote };
+    }
+    const archiveNote =
+      res?.error?.trim() ||
+      (res?.canceled ? "Workspace archive was cancelled." : "Workspace archive did not complete.");
+    return { archiveStatus: "failed", archiveNote };
+  } catch (error) {
+    return {
+      archiveStatus: "failed",
+      archiveNote: formatErrorMessage(error) || "Workspace archive failed.",
+    };
+  }
+}
 
 function createBaseRun(
   id: string,
@@ -1065,11 +1118,16 @@ export class AutomationRunner {
     const needPrimaryProvider =
       !initialAgentConfig.settingsProvider &&
       Boolean(initialAgentConfig.jobProvider) &&
-      Boolean(settings.defaultAgent.modeId?.trim() || (!spec.thinking?.trim() && settings.defaultAgent.thinking?.trim()));
+      Boolean(
+        (!spec.modeId?.trim() && settings.defaultAgent.modeId?.trim()) ||
+          (!spec.thinking?.trim() && settings.defaultAgent.thinking?.trim()),
+      );
     const mayUseThinking = Boolean(
       initialAgentConfig.effectiveThinking ||
         (!spec.thinking?.trim() && !initialAgentConfig.settingsProvider && settings.defaultAgent.thinking?.trim()),
     );
+    const isolation = sessionMode === "fresh" ? resolveAgentWorkspaceIsolation(spec) : "local";
+    const baseBranch = isolation === "worktree" ? spec.baseBranch?.trim() || undefined : undefined;
     let workspaceHandle: PaseoWorkspaceHandle | null = null;
     try {
       const resolved = await resolveAgentProviderSpec(
@@ -1097,12 +1155,20 @@ export class AutomationRunner {
       let agentHandle: PaseoAgentHandle;
       try {
         workspaceHandle = await lease.paseo.workspaces.create({
-          source: { kind: "directory", path: agentCwd },
+          source:
+            isolation === "worktree"
+              ? {
+                  kind: "worktree",
+                  cwd: agentCwd,
+                  action: "branch-off",
+                  ...(baseBranch ? { refName: baseBranch, baseBranch } : {}),
+                }
+              : { kind: "directory", path: agentCwd },
           title: sessionTitle,
           background: true,
         });
         if (execState.cancelled) {
-          await workspaceHandle.archive().catch(() => {});
+          await workspaceHandle.archive?.().catch(() => {});
           return { outcome: await cancel() };
         }
         this.agentTools.registerRun(run.id, {
@@ -1121,7 +1187,7 @@ export class AutomationRunner {
           labels: agentLabels,
         });
       } catch (createError) {
-        await workspaceHandle?.archive().catch(() => {});
+        await workspaceHandle?.archive?.().catch(() => {});
         throw createError;
       }
 
@@ -1134,7 +1200,7 @@ export class AutomationRunner {
         sessionFallbackNote,
         providerLabel: resolved.providerSpec,
         effectiveModeId: modeId,
-        effectiveCwdLog: agentCwd,
+        effectiveCwdLog: workspaceHandle.directory || agentCwd,
         timelineBaseline: null,
       };
     } catch (error) {
@@ -1154,8 +1220,13 @@ export class AutomationRunner {
     if (!spec) throw new Error("Agent job is missing agent execution configuration.");
 
     const sessionMode = resolveAgentSessionMode(spec);
+    const isolation = sessionMode === "fresh" ? resolveAgentWorkspaceIsolation(spec) : "local";
+    const baseBranch = isolation === "worktree" ? spec.baseBranch?.trim() || undefined : undefined;
+    const effectiveArchiveOnFinish = resolveEffectiveArchiveOnFinish(job);
     const agentCwd = resolveWorkingDir(spec.cwd, scriptsDir);
-    if (sessionMode !== "existing_agent") await mkdir(agentCwd, { recursive: true }).catch(() => {});
+    if (sessionMode !== "existing_agent" && isolation !== "worktree") {
+      await mkdir(agentCwd, { recursive: true }).catch(() => {});
+    }
 
     const basePrompt = triggerContext?.promptPrefix ? `${triggerContext.promptPrefix}\n\n${spec.prompt}` : spec.prompt;
     let preRunLog = "";
@@ -1191,7 +1262,12 @@ export class AutomationRunner {
     const writeAgentSetupLog = (endedAt: string, finishStatus: string, extraHeaderLines: string[] = []) =>
       writeAgentRunLog({ endedAt, finishStatus, extraHeaderLines });
     const cancel = async (baseRun: AutomationRun = run, endedAt = new Date().toISOString()) => {
-      await writeAgentSetupLog(endedAt, "cancelled", baseRun.agentId ? [`AgentId: ${baseRun.agentId}`] : []);
+      await writeAgentSetupLog(endedAt, "cancelled", [
+        ...(baseRun.agentId ? [`AgentId: ${baseRun.agentId}`] : []),
+        ...(baseRun.workspaceId ? [`WorkspaceId: ${baseRun.workspaceId}`] : []),
+        ...(baseRun.archiveStatus ? [`ArchiveStatus: ${baseRun.archiveStatus}`] : []),
+        ...(baseRun.archiveNote ? [`ArchiveNote: ${baseRun.archiveNote}`] : []),
+      ]);
       return buildCancelledRun(baseRun, endedAt);
     };
     const failSetup = async (error: unknown, errorKind: RunErrorKind, extra?: Partial<AutomationRun>) => {
@@ -1268,17 +1344,33 @@ export class AutomationRunner {
       } = session;
       if (!reusedSession) handleRef.current = handle;
 
+      const workspaceId = workspaceHandle?.id ?? handle.workspaceId ?? null;
       const discardSession = async (cancelBase: AutomationRun, archiveWorkspace: boolean) => {
         await interruptAgent();
-        if (workspaceHandle && archiveWorkspace) await workspaceHandle.archive().catch(() => {});
-        return cancel(cancelBase);
+        let discardedArchiveStatus: RunArchiveStatus | null = null;
+        let discardedArchiveNote: string | null = null;
+        if (workspaceHandle && archiveWorkspace) {
+          const archived = await archiveWorkspaceSafely(workspaceHandle);
+          discardedArchiveStatus = archived.archiveStatus;
+          discardedArchiveNote = archived.archiveNote;
+        }
+        return cancel({
+          ...cancelBase,
+          workspaceId,
+          ...(discardedArchiveStatus ? { archiveStatus: discardedArchiveStatus, archiveNote: discardedArchiveNote } : {}),
+        });
       };
 
-      const runningWithAgent: AutomationRun = { ...run, agentId: handle.id, summary: reusedSession ? "Agent 续跑中…" : "Agent 执行中…" };
+      const runningWithAgent: AutomationRun = {
+        ...run,
+        agentId: handle.id,
+        workspaceId,
+        summary: reusedSession ? "Agent 续跑中…" : "Agent 执行中…",
+      };
       let boundPersistent = false;
       try {
         if (!execState.cancelled) await this.storage.upsertRun(runningWithAgent);
-        if (execState.cancelled) return await discardSession({ ...run, agentId: handle.id }, true);
+        if (execState.cancelled) return await discardSession({ ...run, agentId: handle.id, workspaceId }, true);
         if (sessionMode === "reuse_own" && !reusedSession) {
           if (await this.bindJobPersistentAgent(job, spec, handle.id, () => execState.cancelled)) {
             boundPersistent = true;
@@ -1288,8 +1380,8 @@ export class AutomationRunner {
         if (execState.cancelled) return await discardSession(runningWithAgent, !boundPersistent);
       } catch (error) {
         await interruptAgent();
-        if (workspaceHandle && !boundPersistent) await workspaceHandle.archive().catch(() => {});
-        return await failSetup(error, classifyRunError({ phase: "unknown", error }), { agentId: handle.id });
+        if (workspaceHandle && !boundPersistent) await workspaceHandle.archive?.().catch(() => {});
+        return await failSetup(error, classifyRunError({ phase: "unknown", error }), { agentId: handle.id, workspaceId });
       }
       this.onChanged("run_agent_started");
 
@@ -1344,6 +1436,19 @@ export class AutomationRunner {
       }
       const notifications = sessionMode === "existing_agent" ? [] : this.agentTools.getNotifications(run.id);
 
+      let archiveStatus: RunArchiveStatus | null = null;
+      let archiveNote: string | null = null;
+      if (sessionMode === "fresh" && workspaceHandle) {
+        if (effectiveArchiveOnFinish) {
+          const archived = await archiveWorkspaceSafely(workspaceHandle);
+          archiveStatus = archived.archiveStatus;
+          archiveNote = archived.archiveNote;
+        } else {
+          archiveStatus = "kept";
+          archiveNote = null;
+        }
+      }
+
       const effectiveSilentWhenIdle = resolveEffectiveSilentWhenIdle(job);
       await writeAgentRunLog({
         endedAt,
@@ -1352,10 +1457,16 @@ export class AutomationRunner {
           `SessionReused: ${reusedSession}`,
           ...(sessionFallbackNote ? [`SessionNote: ${sessionFallbackNote}`] : []),
           `AgentId: ${handle.id}`,
+          ...(workspaceId ? [`WorkspaceId: ${workspaceId}`] : []),
+          ...(sessionMode === "fresh" ? [`Isolation: ${isolation}`] : []),
+          ...(baseBranch ? [`BaseBranch: ${baseBranch}`] : []),
           `Provider: ${providerLabel}`,
           ...(effectiveModeId ? [`Mode: ${effectiveModeId}`] : []),
           `CWD: ${effectiveCwdLog}`,
           `SilentWhenIdle: ${effectiveSilentWhenIdle}`,
+          ...(sessionMode === "fresh" ? [`ArchiveOnFinish: ${effectiveArchiveOnFinish}`] : []),
+          ...(archiveStatus ? [`ArchiveStatus: ${archiveStatus}`] : []),
+          ...(archiveNote ? [`ArchiveNote: ${archiveNote}`] : []),
         ],
         extraHeaderLines: [
           ...(finishErrorKind ? [`ErrorKind: ${finishErrorKind}`] : []),
@@ -1370,14 +1481,18 @@ export class AutomationRunner {
         ],
       });
 
-      if (execState.cancelled) return buildCancelledRun(runningWithAgent, endedAt);
+      const runWithArchive: AutomationRun = archiveStatus
+        ? { ...runningWithAgent, archiveStatus, archiveNote }
+        : runningWithAgent;
+
+      if (execState.cancelled) return buildCancelledRun(runWithArchive, endedAt);
       if (finishError) {
-        return failedRun(runningWithAgent, endedAt, summarizeText(finishError, "Agent 执行失败"), finishError, finishErrorKind ?? "unknown", {
+        return failedRun(runWithArchive, endedAt, summarizeText(finishError, "Agent 执行失败"), finishError, finishErrorKind ?? "unknown", {
           resultText: truncateResult(assistantReply),
         });
       }
       if (effectiveSilentWhenIdle && notifications.length === 0) {
-        return skippedRun(runningWithAgent, endedAt, "silent_idle", "静默模式无新通知（未调用 automation_notify）", {
+        return skippedRun(runWithArchive, endedAt, "silent_idle", "静默模式无新通知（未调用 automation_notify）", {
           resultText: truncateResult(assistantReply),
         });
       }
@@ -1388,7 +1503,7 @@ export class AutomationRunner {
           ? [formatExplicitNotifications(notifications), assistantReply].filter(Boolean).join("\n\n")
           : formatExplicitNotifications(notifications) || assistantReply;
       const resultText = truncateResult(effectiveText);
-      return finishRun(runningWithAgent, endedAt, {
+      return finishRun(runWithArchive, endedAt, {
         status: "success",
         summary: notifications[0]?.title || summarizeText(effectiveText, notifications.length > 0 ? "Agent 已发出通知" : "Agent 执行完成"),
         resultText,

@@ -20,6 +20,7 @@ import {
   matchesJobQuery,
   normalizeNotifyPolicy,
   resolveAgentSessionMode,
+  resolveAgentWorkspaceIsolation,
   resolveEffectiveAllowSelfDelete,
   type AgentExecution,
   type AutomationJob,
@@ -64,7 +65,8 @@ function validateExecutionSpec(mode: "script" | "agent", script?: ScriptExecutio
   }
   if (!agent?.prompt?.trim()) throw new Error("Agent 模式必须填写 Prompt 指令。");
   if (agent.preRun && !agent.preRun.command.trim()) throw new Error("前置门禁命令不能为空。");
-  if (resolveAgentSessionMode(agent) === "existing_agent") {
+  const sessionMode = resolveAgentSessionMode(agent);
+  if (sessionMode === "existing_agent") {
     if (!agent.targetAgentId?.trim()) {
       throw new Error("指定已有会话模式（existing_agent）必须填写目标会话 ID（targetAgentId）。");
     }
@@ -75,6 +77,25 @@ function validateExecutionSpec(mode: "script" | "agent", script?: ScriptExecutio
     }
     if (agent.allowSelfDelete) {
       throw new Error("指定已有会话模式（existing_agent）不支持 allowSelfDelete；仅 fresh 与 reuse_own 会话可自行删除或暂停任务。");
+    }
+  }
+  if (sessionMode !== "fresh") {
+    if (agent.archiveOnFinish === true) {
+      throw new Error(`当前会话模式（${sessionMode}）不支持 archiveOnFinish；仅 fresh 会话支持完成后自动归档工作区。`);
+    }
+    if (agent.isolation === "worktree") {
+      throw new Error(`当前会话模式（${sessionMode}）不支持 worktree 隔离（isolation: "worktree"）；仅 fresh 会话支持 worktree 隔离。`);
+    }
+    if (agent.baseBranch?.trim()) {
+      throw new Error(`当前会话模式（${sessionMode}）不支持 baseBranch；仅 fresh 会话配合 isolation: "worktree" 时支持。`);
+    }
+  } else {
+    const isolation = resolveAgentWorkspaceIsolation(agent);
+    if (isolation === "worktree" && !agent.cwd?.trim()) {
+      throw new Error('worktree 隔离模式（isolation: "worktree"）必须填写工作目录（cwd，指向目标 Git 仓库）。');
+    }
+    if (agent.baseBranch?.trim() && isolation !== "worktree") {
+      throw new Error('仅当 isolation 为 "worktree" 时才能设置 baseBranch。');
     }
   }
 }
@@ -169,16 +190,22 @@ function normalizeExecutionSpec(
   if (mode === "agent" && rawAgent) {
     const normalizedModel = normalizeAgentModelFields(rawAgent.provider, rawAgent.model);
     const sessionMode = resolveAgentSessionMode(rawAgent);
+    const isFresh = sessionMode === "fresh";
     agent = {
       ...rawAgent,
       provider: normalizedModel.provider,
       model: normalizedModel.model,
       thinking: cleanOpt(rawAgent.thinking),
+      modeId: cleanOpt(rawAgent.modeId),
       cwd: cleanOpt(rawAgent.cwd),
       prompt: rawAgent.prompt.trim(),
       silentWhenIdle: notifyEnabled ? rawAgent.silentWhenIdle : false,
       targetAgentId: sessionMode === "existing_agent" ? cleanOpt(rawAgent.targetAgentId) : undefined,
       allowSelfDelete: rawAgent.allowSelfDelete ? true : undefined,
+      // Strip non-conflicting fresh-only defaults on non-fresh modes while preserving invalid explicit values for validation.
+      archiveOnFinish: isFresh ? rawAgent.archiveOnFinish : rawAgent.archiveOnFinish === true ? true : undefined,
+      isolation: isFresh ? rawAgent.isolation : rawAgent.isolation === "worktree" ? "worktree" : undefined,
+      baseBranch: cleanOpt(rawAgent.baseBranch),
       preRun: rawAgent.preRun
         ? { ...rawAgent.preRun, command: rawAgent.preRun.command.trim(), cwd: cleanOpt(rawAgent.preRun.cwd) }
         : undefined,
@@ -302,8 +329,9 @@ function resolveSchedulePatch(existing: ScheduleRule, patch: FlatUpdateJobInput,
 
 const SCRIPT_ONLY_FIELDS = ["command", "args", "skipExitCodes", "skipOnEmptyOutput"] as const;
 const AGENT_ONLY_FIELDS = [
-  "prompt", "provider", "model", "thinking", "silentWhenIdle", "sessionMode", "targetAgentId",
-  "allowSelfDelete", "resetSession", "preRunCommand", "preRunCwd", "preRunTimeoutMs", "preRunSkipExitCodes", "preRunInjectOutput",
+  "prompt", "provider", "model", "thinking", "modeId", "silentWhenIdle", "sessionMode", "targetAgentId",
+  "allowSelfDelete", "archiveOnFinish", "isolation", "baseBranch", "resetSession",
+  "preRunCommand", "preRunCwd", "preRunTimeoutMs", "preRunSkipExitCodes", "preRunInjectOutput",
 ] as const;
 
 type FlatExecPatch = FlatCreateJobInput | FlatUpdateJobInput | FlatCreateEventJobInput | FlatUpdateEventJobInput;
@@ -419,6 +447,7 @@ function buildFlatExecution(
         ? embeddedModel
         : embeddedModel ?? normalizeAgentModelFields(nextProvider, prev?.model).model;
   const nextThinking = patch.thinking !== undefined ? cleanOpt(patch.thinking) : providerChanged ? undefined : prev?.thinking;
+  const nextModeId = patch.modeId !== undefined ? cleanOpt(patch.modeId) : providerChanged ? undefined : prev?.modeId;
 
   const basePreRun = prev?.preRun;
   const preRunCommand = patchOpt(patch.preRunCommand, basePreRun?.command);
@@ -448,6 +477,29 @@ function buildFlatExecution(
   if (patch.allowSelfDelete === true && effMode === "existing_agent") {
     throw new Error("指定已有会话模式（existing_agent）不支持 allowSelfDelete；仅 fresh 与 reuse_own 会话可自行删除或暂停任务。");
   }
+  if (effMode !== "fresh") {
+    if (patch.archiveOnFinish === true) {
+      throw new Error(`当前会话模式为 ${effMode}，不支持 archiveOnFinish；仅 fresh 会话支持完成后自动归档工作区。`);
+    }
+    if (patch.isolation === "worktree") {
+      throw new Error(`当前会话模式为 ${effMode}，不支持 worktree 隔离（isolation: "worktree"）；仅 fresh 会话支持 worktree 隔离。`);
+    }
+    if (patch.baseBranch !== undefined && patch.baseBranch.trim() !== "") {
+      throw new Error(`当前会话模式为 ${effMode}，不支持 baseBranch；仅 fresh 会话配合 isolation: "worktree" 时支持。`);
+    }
+  }
+  const nextArchiveOnFinish = effMode === "fresh" ? (patch.archiveOnFinish ?? prev?.archiveOnFinish) : undefined;
+  const nextIsolation = effMode === "fresh" ? (patch.isolation ?? prev?.isolation) : undefined;
+  const effIsolation = nextIsolation ?? "local";
+  if (effMode === "fresh" && effIsolation === "worktree" && !cwd) {
+    throw new Error('worktree 隔离模式（isolation: "worktree"）必须填写工作目录（cwd，指向目标 Git 仓库）。');
+  }
+  if (effMode === "fresh" && effIsolation !== "worktree" && patch.baseBranch !== undefined && patch.baseBranch.trim() !== "") {
+    throw new Error('仅当 isolation 为 "worktree" 时才能设置 baseBranch。');
+  }
+  const nextBaseBranch =
+    effMode === "fresh" && effIsolation === "worktree" ? patchOpt(patch.baseBranch, prev?.baseBranch) : undefined;
+
   if (patch.silentWhenIdle === true) {
     if (effMode === "existing_agent") {
       throw new Error(
@@ -467,6 +519,7 @@ function buildFlatExecution(
     provider: nextProvider,
     model: nextModel,
     thinking: nextThinking,
+    modeId: nextModeId,
     cwd,
     prompt,
     preRun: preRunCommand
@@ -491,6 +544,9 @@ function buildFlatExecution(
     sessionMode: nextSessionMode,
     targetAgentId: nextTargetAgentId,
     allowSelfDelete: effMode === "existing_agent" ? undefined : patch.allowSelfDelete ?? prev?.allowSelfDelete,
+    archiveOnFinish: nextArchiveOnFinish,
+    isolation: nextIsolation,
+    baseBranch: nextBaseBranch,
   });
   if ((patch as { resetSession?: boolean }).resetSession && resolveAgentSessionMode(agent) !== "reuse_own") {
     throw new Error(`仅持久会话模式（reuse_own）的 Agent ${resetLabel ?? "任务"}支持 resetSession。`);

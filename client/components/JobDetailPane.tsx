@@ -56,12 +56,14 @@ import {
 import {
   ActionButton,
   errorMessage,
+  getArchiveStatusLabel,
   getErrorKindLabel,
   getSessionModeLabel,
   getStatusLabel,
   getTriggerLabel,
   OpenAgentSessionButton,
   OverlayHost,
+  RunArchiveNotice,
   RunErrorBox,
   RunRawLogBox,
   SectionTitle,
@@ -748,6 +750,14 @@ export function AutomationDetailPane({
                       {isNotifyEnabled(form.values.notifyPolicy) && form.values.silentWhenIdle
                         ? t("detail.silentWhenIdleSuffix")
                         : ""}
+                      {draftSessionMode === "fresh" && form.values.agentIsolation === "worktree"
+                        ? form.values.agentBaseBranch.trim()
+                          ? t("detail.worktreeWithBranchSuffix", { branch: form.values.agentBaseBranch.trim() })
+                          : t("detail.worktreeSuffix")
+                        : ""}
+                      {draftSessionMode === "fresh" && !form.values.agentArchiveOnFinish
+                        ? t("detail.keepWorkspaceSuffix")
+                        : ""}
                       {form.values.agentAllowSelfDelete ? t("detail.allowSelfDeleteSuffix") : ""}
                     </Text>
                   ) : null}
@@ -953,6 +963,21 @@ export function AutomationDetailPane({
                                   {t("history.unread")}
                                 </Text>
                               ) : null}
+                              {run.archiveStatus === "blocked" || run.archiveStatus === "failed" ? (
+                                <Text
+                                  style={{
+                                    color:
+                                      run.archiveStatus === "failed"
+                                        ? theme.colors.statusDanger
+                                        : theme.colors.statusWarning,
+                                    fontSize: 11,
+                                  }}
+                                >
+                                  {run.archiveStatus === "blocked"
+                                    ? t("history.archiveBlockedBadge")
+                                    : t("history.archiveFailedBadge")}
+                                </Text>
+                              ) : null}
                             </View>
                           </View>
                         </View>
@@ -992,6 +1017,11 @@ export function AutomationDetailPane({
                                 {` · ${getTriggerLabel(t, run.trigger)}`}
                               </Text>
                             ) : null}
+                            {run.archiveStatus === "archived" || run.archiveStatus === "kept" ? (
+                              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+                                {` · ${t("history.archiveStatus", { status: getArchiveStatusLabel(t, run.archiveStatus) })}`}
+                              </Text>
+                            ) : null}
                           </View>
 
                           {run.summary ? (
@@ -999,6 +1029,13 @@ export function AutomationDetailPane({
                               {run.summary}
                             </Text>
                           ) : null}
+
+                          <RunArchiveNotice
+                            archiveStatus={run.archiveStatus}
+                            archiveNote={run.archiveNote}
+                            t={t}
+                            theme={theme}
+                          />
 
                           {run.error ? <RunErrorBox error={run.error} theme={theme} /> : null}
 

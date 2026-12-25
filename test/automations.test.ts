@@ -101,6 +101,8 @@ import {
   StatusSummarySchema,
   hasPersistentSessionConfigChanged,
   matchesJobQuery,
+  resolveAgentWorkspaceIsolation,
+  resolveEffectiveArchiveOnFinish,
 } from "../shared/schema";
 
 async function waitForRunCompletion(
@@ -5647,12 +5649,15 @@ test("agent runs create a background workspace with a non-background primary age
       notifyPolicy: "history_only",
     });
 
-    // 1. Happy path: background=true on workspace, NOT on primary agent
+    // 1a. Happy path with default archiveOnFinish (true): background=true on workspace, NOT on primary agent, archived on finish
     const okRun = await runner.launchJob(job, "manual", new Date());
     const okDone = await waitForRunCompletion(storage, job.id, okRun.id);
     assert.equal(okDone.status, "success");
     assert.equal(okDone.agentId, "agt_visible_primary");
-    assert.equal(archiveCount, 0);
+    assert.equal(okDone.workspaceId, "wks_mock");
+    assert.equal(okDone.archiveStatus, "archived");
+    assert.equal(okDone.archiveNote, null);
+    assert.equal(archiveCount, 1);
     assert.equal(workspaceCreateCalls.length, 1);
     assert.deepEqual(workspaceCreateCalls[0], {
       source: { kind: "directory", path: dir },
@@ -5667,13 +5672,30 @@ test("agent runs create a background workspace with a non-background primary age
       [AUTOMATION_RUN_LABEL]: okRun.id,
     });
 
+    // 1b. Explicit archiveOnFinish: false keeps workspace unarchived
+    const keepJob = await storage.saveJob({
+      name: "Keep Workspace Job",
+      enabled: true,
+      mode: "agent",
+      schedule: { kind: "interval", minutes: 60 },
+      agent: { cwd: dir, prompt: "Inspect workspace", silentWhenIdle: false, timeoutMs: 10_000, archiveOnFinish: false },
+      notifyPolicy: "history_only",
+    });
+    const keepRun = await runner.launchJob(keepJob, "manual", new Date());
+    const keepDone = await waitForRunCompletion(storage, keepJob.id, keepRun.id);
+    assert.equal(keepDone.status, "success");
+    assert.equal(keepDone.workspaceId, "wks_mock");
+    assert.equal(keepDone.archiveStatus, "kept");
+    assert.equal(keepDone.archiveNote, null);
+    assert.equal(archiveCount, 1);
+
     // 2. Agent creation failure: newly created background workspace must be archived
     mode = "agent_fail";
     const failRun = await runner.launchJob(job, "manual", new Date());
     const failDone = await waitForRunCompletion(storage, job.id, failRun.id);
     assert.equal(failDone.status, "failed");
     assert.equal(failDone.errorKind, "provider_error");
-    assert.equal(archiveCount, 1);
+    assert.equal(archiveCount, 2);
 
     // 3. Cancellation during workspace creation: workspace archived & agents.create never called
     mode = "cancel_after_ws";
@@ -5688,7 +5710,7 @@ test("agent runs create a background workspace with a non-background primary age
     await cancelPromise;
     const cancelDone = await waitForRunCompletion(storage, job.id, cancelRun.id);
     assert.equal(cancelDone.status, "cancelled");
-    assert.equal(archiveCount, 2);
+    assert.equal(archiveCount, 3);
     assert.equal(agentCreateCalls.length, agentCallsBeforeCancel);
 
     await runner.cancelAll();
@@ -9282,6 +9304,677 @@ test("custom timeouts longer than one hour (up to 24h) work consistently across 
     } finally {
       t.mock.timers.reset();
     }
+
+    await runner.cancelAll();
+    await connection.stop();
+    await storage.flush();
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("fresh archiveOnFinish cleans up across all terminal states, respects non-force archive safeguards, and records status/notes in runs, logs, and AI tools", async () => {
+  const tempDir = await mkdtemp(join(tmpdir(), "paseo-auto-archive-finish-"));
+  try {
+    const storage = new AutomationStorage(tempDir);
+    await storage.init();
+
+    const archiveCalls: Array<{ wsId: string; args: unknown[] }> = [];
+    let wsSeq = 0;
+    let nextWaitMode: "success" | "silent_idle" | "error" | "cancel_mid_turn" = "success";
+    let nextArchiveBehavior:
+      | "archived"
+      | "blocked_warnings"
+      | "rpc_error"
+      | "canceled"
+      | "throw"
+      | "left_behind" = "archived";
+    let turnEntered!: () => void;
+    let releaseTurn!: () => void;
+
+    const mockApi = {
+      config: { get: async () => ({ requestId: "r", config: {} }) },
+      providers: {
+        snapshot: async () => ({
+          entries: [
+            {
+              provider: "pi",
+              status: "ready",
+              enabled: true,
+              models: [{ id: "m1", label: "M1", isDefault: true }],
+            },
+          ],
+        }),
+      },
+      workspaces: {
+        create: async () => {
+          const wsId = `wks_auto_${++wsSeq}`;
+          return {
+            id: wsId,
+            directory: tempDir,
+            agents: {
+              create: async () => ({
+                id: `agt_auto_${wsSeq}`,
+                workspaceId: wsId,
+                reload: async () => {
+                  releaseTurn?.();
+                  return null;
+                },
+                waitForFinish: async () => {
+                  if (nextWaitMode === "cancel_mid_turn") {
+                    turnEntered?.();
+                    await new Promise<void>((resolve) => {
+                      releaseTurn = resolve;
+                    });
+                    return { status: "idle", final: null, error: null, lastMessage: "" };
+                  }
+                  if (nextWaitMode === "error") {
+                    return { status: "error", final: null, error: "Provider exploded", lastMessage: "" };
+                  }
+                  if (nextWaitMode === "silent_idle") {
+                    return { status: "idle", final: null, error: null, lastMessage: "Nothing new." };
+                  }
+                  return { status: "idle", final: null, error: null, lastMessage: "Completed work." };
+                },
+                timeline: { refetch: async () => ({ entries: [] }) },
+              }),
+            },
+            archive: async (...args: unknown[]) => {
+              archiveCalls.push({ wsId, args });
+              if (nextArchiveBehavior === "throw") {
+                throw new Error("Socket closed during archive");
+              }
+              if (nextArchiveBehavior === "blocked_warnings") {
+                return {
+                  requestId: "r_arch",
+                  workspaceId: wsId,
+                  archivedAt: null,
+                  error: null,
+                  warnings: [
+                    { message: "Uncommitted worktree changes detected", code: "git_dirty" },
+                    { message: "Active PR review session", plugin: { id: "pr-guard", name: "PR Guard" } },
+                  ],
+                };
+              }
+              if (nextArchiveBehavior === "rpc_error") {
+                return {
+                  requestId: "r_arch",
+                  workspaceId: wsId,
+                  archivedAt: null,
+                  error: "Permission denied removing worktree",
+                };
+              }
+              if (nextArchiveBehavior === "canceled") {
+                return {
+                  requestId: "r_arch",
+                  workspaceId: wsId,
+                  archivedAt: null,
+                  error: null,
+                  canceled: true,
+                };
+              }
+              if (nextArchiveBehavior === "left_behind") {
+                return {
+                  requestId: "r_arch",
+                  workspaceId: wsId,
+                  archivedAt: "2026-12-25T05:00:00.000Z",
+                  error: null,
+                  directoryLeftBehind: {
+                    path: "/tmp/wt-leftover",
+                    reason: "uncommitted changes",
+                  },
+                };
+              }
+              return {
+                requestId: "r_arch",
+                workspaceId: wsId,
+                archivedAt: "2026-12-25T05:00:00.000Z",
+                error: null,
+              };
+            },
+          };
+        },
+      },
+    } as unknown as PaseoApi;
+
+    const connection = new DaemonConnectionManager();
+    connection.attach(mockApi);
+    const agentTools = new AutomationAgentTools();
+    const runner = new AutomationRunner(storage, connection, agentTools, new DefaultNotificationDispatcher(), () => {});
+    const scheduler = new AutomationScheduler(storage, runner);
+    const service = new AutomationService({
+      storage,
+      runner,
+      scheduler,
+      connection,
+      notifier: new DefaultNotificationDispatcher(),
+      notifySubscribers: () => {},
+    });
+
+    // Install AI tools to verify automations_runs output formatting
+    let openHook: ((payload: { request: Record<string, unknown> }, ctx: { paseo: PaseoApi }) => Promise<{ tools?: Array<{ name: string; execute: (input: unknown, ctx: unknown) => Promise<{ text: string; structuredContent?: Record<string, unknown> }> }> } | undefined>) | null = null;
+    agentTools.install(
+      {
+        addHook(_name: string, handler: typeof openHook) {
+          openHook = handler;
+          return () => {};
+        },
+      } as unknown as PluginServerContext,
+      { service },
+    );
+    const hookRes = await openHook!({ request: { purpose: "interactive", background: false, labels: {}, tools: [] } }, { paseo: mockApi });
+    const runsTool = hookRes?.tools?.find((t) => t.name === "automations_runs");
+    assert.ok(runsTool);
+
+    const job = await storage.saveJob({
+      name: "Recurring Fresh Archiver",
+      enabled: true,
+      mode: "agent",
+      schedule: { kind: "interval", minutes: 60 },
+      agent: { cwd: tempDir, prompt: "Check repo", silentWhenIdle: false, timeoutMs: 10_000 },
+      notifyPolicy: "history_only",
+    });
+    assert.equal(resolveEffectiveArchiveOnFinish(job), true);
+
+    // 1. Completed run -> archived without force; recurring job stays enabled & history/log preserved
+    nextWaitMode = "success";
+    nextArchiveBehavior = "archived";
+    const r1 = await waitForRunCompletion(storage, job.id, (await runner.launchJob(job, "manual", new Date())).id);
+    assert.equal(r1.status, "success");
+    assert.equal(r1.workspaceId, "wks_auto_1");
+    assert.equal(r1.archiveStatus, "archived");
+    assert.equal(r1.archiveNote, null);
+    assert.equal((await storage.getJob(job.id))?.enabled, true);
+    const log1 = await storage.readRunLog(r1.id);
+    assert.match(log1.content, /WorkspaceId: wks_auto_1/);
+    assert.match(log1.content, /Isolation: local/);
+    assert.match(log1.content, /ArchiveOnFinish: true/);
+    assert.match(log1.content, /ArchiveStatus: archived/);
+
+    // 2. silent_idle run -> archived
+    const silentJob = await storage.saveJob({
+      name: "Silent Fresh Archiver",
+      enabled: true,
+      mode: "agent",
+      schedule: { kind: "interval", minutes: 60 },
+      agent: { cwd: tempDir, prompt: "Monitor", silentWhenIdle: true, timeoutMs: 10_000 },
+      notifyPolicy: "on_result",
+    });
+    nextWaitMode = "silent_idle";
+    nextArchiveBehavior = "archived";
+    const r2 = await waitForRunCompletion(storage, silentJob.id, (await runner.launchJob(silentJob, "manual", new Date())).id);
+    assert.equal(r2.status, "skipped");
+    assert.equal(r2.skipReason, "silent_idle");
+    assert.equal(r2.archiveStatus, "archived");
+
+    // 3. failed run -> archived
+    nextWaitMode = "error";
+    nextArchiveBehavior = "archived";
+    const r3 = await waitForRunCompletion(storage, job.id, (await runner.launchJob(job, "manual", new Date())).id);
+    assert.equal(r3.status, "failed");
+    assert.equal(r3.archiveStatus, "archived");
+
+    // 4. mid-turn cancelled run -> archived
+    nextWaitMode = "cancel_mid_turn";
+    nextArchiveBehavior = "archived";
+    const entered = new Promise<void>((resolve) => {
+      turnEntered = resolve;
+    });
+    const launchedCancel = await runner.launchJob(job, "manual", new Date());
+    await entered;
+    await runner.cancelRun(job.id, launchedCancel.id);
+    const r4 = await waitForRunCompletion(storage, job.id, launchedCancel.id);
+    assert.equal(r4.status, "cancelled");
+    assert.equal(r4.archiveStatus, "archived");
+
+    // 5. Blocked by Paseo 0.22+ warnings -> NEVER retries with force: true, records blocked + warning text, keeps run success
+    nextWaitMode = "success";
+    nextArchiveBehavior = "blocked_warnings";
+    const callsBeforeBlocked = archiveCalls.length;
+    const r5 = await waitForRunCompletion(storage, job.id, (await runner.launchJob(job, "manual", new Date())).id);
+    assert.equal(r5.status, "success");
+    assert.equal(r5.archiveStatus, "blocked");
+    assert.equal(r5.archiveNote, "Uncommitted worktree changes detected; [PR Guard] Active PR review session");
+    assert.equal(archiveCalls.length, callsBeforeBlocked + 1, "must NOT retry archive with force: true when blocked");
+    assert.deepEqual(archiveCalls[archiveCalls.length - 1]!.args, []);
+    const log5 = await storage.readRunLog(r5.id);
+    assert.match(log5.content, /ArchiveStatus: blocked/);
+    assert.match(log5.content, /ArchiveNote: Uncommitted worktree changes detected; \[PR Guard\] Active PR review session/);
+
+    // 6. Archive RPC error -> records failed + error note without breaking completed run status
+    nextWaitMode = "success";
+    nextArchiveBehavior = "rpc_error";
+    const r6 = await waitForRunCompletion(storage, job.id, (await runner.launchJob(job, "manual", new Date())).id);
+    assert.equal(r6.status, "success");
+    assert.equal(r6.archiveStatus, "failed");
+    assert.equal(r6.archiveNote, "Permission denied removing worktree");
+
+    // 7. Archive throws -> records failed + error message without breaking completed run status
+    nextWaitMode = "success";
+    nextArchiveBehavior = "throw";
+    const r7 = await waitForRunCompletion(storage, job.id, (await runner.launchJob(job, "manual", new Date())).id);
+    assert.equal(r7.status, "success");
+    assert.equal(r7.archiveStatus, "failed");
+    assert.match(r7.archiveNote ?? "", /Socket closed during archive/);
+    const log7 = await storage.readRunLog(r7.id);
+    assert.match(log7.content, /ArchiveStatus: failed/);
+    assert.match(log7.content, /Socket closed during archive/);
+
+    // 8. Older host archivedAt != null + directoryLeftBehind -> archived with preserved-directory note
+    nextWaitMode = "success";
+    nextArchiveBehavior = "left_behind";
+    const r8 = await waitForRunCompletion(storage, job.id, (await runner.launchJob(job, "manual", new Date())).id);
+    assert.equal(r8.status, "success");
+    assert.equal(r8.archiveStatus, "archived");
+    assert.equal(r8.archiveNote, "Workspace archived, directory preserved (/tmp/wt-leftover): uncommitted changes");
+
+    // 9. archiveOnFinish: false -> keeps workspace without calling archive()
+    const keepJob = await storage.saveJob({
+      name: "Keep Fresh Workspace",
+      enabled: true,
+      mode: "agent",
+      schedule: { kind: "interval", minutes: 60 },
+      agent: { cwd: tempDir, prompt: "Keep me", silentWhenIdle: false, timeoutMs: 10_000, archiveOnFinish: false },
+      notifyPolicy: "history_only",
+    });
+    assert.equal(resolveEffectiveArchiveOnFinish(keepJob), false);
+    const callsBeforeKeep = archiveCalls.length;
+    nextWaitMode = "success";
+    const r9 = await waitForRunCompletion(storage, keepJob.id, (await runner.launchJob(keepJob, "manual", new Date())).id);
+    assert.equal(r9.status, "success");
+    assert.equal(r9.archiveStatus, "kept");
+    assert.equal(r9.archiveNote, null);
+    assert.equal(archiveCalls.length, callsBeforeKeep);
+    const log9 = await storage.readRunLog(r9.id);
+    assert.match(log9.content, /ArchiveOnFinish: false/);
+    assert.match(log9.content, /ArchiveStatus: kept/);
+
+    // Verify no archive call EVER passed { force: true }
+    for (const call of archiveCalls) {
+      assert.deepEqual(call.args, [], `archive(${call.wsId}) must never pass force: true`);
+    }
+
+    // Verify automations_runs includes archiveStatus/archiveNote and surfaces blocked/failed markers in text
+    const toolRunsRes = await runsTool!.execute({ jobId: job.id, limit: 20 }, { paseo: mockApi });
+    assert.match(toolRunsRes.text, /archive:blocked \(Uncommitted worktree changes detected; \[PR Guard\] Active PR review session\)/);
+    assert.match(toolRunsRes.text, /archive:failed \(Permission denied removing worktree\)/);
+    assert.match(toolRunsRes.text, /archive:failed \(Socket closed during archive\)/);
+
+    await runner.cancelAll();
+    await connection.stop();
+    await storage.flush();
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("worktree isolation, per-job modeId override, validation rules, and reuse_own session reset on modeId change", async () => {
+  const tempDir = await mkdtemp(join(tmpdir(), "paseo-auto-worktree-mode-"));
+  try {
+    const storage = new AutomationStorage(tempDir);
+    await storage.init();
+
+    const workspaceCreateCalls: Array<Record<string, unknown>> = [];
+    const agentCreateConfigs: Array<Record<string, unknown>> = [];
+    let agtSeq = 0;
+
+    const mockApi = {
+      config: {
+        get: async () => ({
+          requestId: "r_cfg",
+          config: { metadataGeneration: { providers: [{ provider: "antigravity" }] } },
+        }),
+      },
+      providers: {
+        snapshot: async () => ({
+          entries: [
+            {
+              provider: "antigravity",
+              label: "Antigravity",
+              status: "ready",
+              enabled: true,
+              models: [{ id: "gemini-4-neon", label: "Gemini 4 Neon", isDefault: true }],
+              modes: [
+                { id: "plan", label: "Plan", isUnattended: false },
+                { id: "full-access", label: "Full Access", isUnattended: true },
+              ],
+            },
+            {
+              provider: "kimi",
+              label: "Kimi",
+              status: "ready",
+              enabled: true,
+              models: [{ id: "k2", label: "K2", isDefault: true }],
+              modes: [
+                { id: "auto", label: "Auto" },
+                { id: "yolo", label: "YOLO", isUnattended: true },
+              ],
+            },
+          ],
+        }),
+      },
+      workspaces: {
+        create: async (opts: Record<string, unknown>) => {
+          workspaceCreateCalls.push(opts);
+          const idx = ++agtSeq;
+          return {
+            id: `wks_wt_${idx}`,
+            directory: `/tmp/worktrees/wks_wt_${idx}`,
+            agents: {
+              create: async (agentOpts: { config: Record<string, unknown> }) => {
+                agentCreateConfigs.push(agentOpts.config);
+                return {
+                  id: `agt_wt_${idx}`,
+                  workspaceId: `wks_wt_${idx}`,
+                  reload: async () => null,
+                  waitForFinish: async () => ({ status: "idle", final: null, error: null, lastMessage: "done" }),
+                  timeline: { refetch: async () => ({ entries: [] }) },
+                };
+              },
+            },
+            archive: async () => ({
+              requestId: "r_a",
+              workspaceId: `wks_wt_${idx}`,
+              archivedAt: "2026-12-25T05:00:00.000Z",
+              error: null,
+            }),
+          };
+        },
+      },
+    } as unknown as PaseoApi;
+
+    const connection = new DaemonConnectionManager();
+    connection.attach(mockApi);
+    const runner = new AutomationRunner(storage, connection, new AutomationAgentTools(), new DefaultNotificationDispatcher(), () => {});
+    const scheduler = new AutomationScheduler(storage, runner);
+    const service = new AutomationService({
+      storage,
+      runner,
+      scheduler,
+      connection,
+      notifier: new DefaultNotificationDispatcher(),
+      notifySubscribers: () => {},
+    });
+
+    // 1. Unit checks: resolveEffectiveAgentConfig with per-job modeId override & hasPersistentSessionConfigChanged
+    const overGlobal = resolveEffectiveAgentConfig(
+      { provider: "antigravity", modeId: "full-access" },
+      { provider: "antigravity", modeId: "plan" },
+    );
+    assert.equal(overGlobal.effectiveModeId, "full-access");
+    assert.equal(overGlobal.modeInherited, false);
+    const inherited = resolveEffectiveAgentConfig(
+      { provider: "antigravity" },
+      { provider: "antigravity", modeId: "plan" },
+    );
+    assert.equal(inherited.effectiveModeId, "plan");
+    assert.equal(inherited.modeInherited, true);
+    assert.equal(resolveAgentWorkspaceIsolation(undefined), "local");
+    assert.equal(resolveAgentWorkspaceIsolation({ isolation: "worktree" }), "worktree");
+    assert.equal(
+      hasPersistentSessionConfigChanged({ silentWhenIdle: false, modeId: "plan" }, { silentWhenIdle: false, modeId: "full-access" }),
+      true,
+    );
+    assert.equal(
+      hasPersistentSessionConfigChanged({ silentWhenIdle: false, modeId: " plan " }, { silentWhenIdle: false, modeId: "plan" }),
+      false,
+    );
+
+    // 2. Validation rejections for reuse_own, existing_agent, and baseBranch without worktree
+    await assert.rejects(
+      service.createJobFromFlat({
+        name: "Bad Reuse Archive",
+        mode: "agent",
+        scheduleKind: "interval",
+        intervalMinutes: 60,
+        prompt: "hi",
+        sessionMode: "reuse_own",
+        archiveOnFinish: true,
+      }),
+      /archiveOnFinish/,
+    );
+    await assert.rejects(
+      service.createJobFromFlat({
+        name: "Bad Existing Worktree",
+        mode: "agent",
+        scheduleKind: "interval",
+        intervalMinutes: 60,
+        prompt: "hi",
+        sessionMode: "existing_agent",
+        targetAgentId: "agt_1",
+        isolation: "worktree",
+      }),
+      /worktree/,
+    );
+    await assert.rejects(
+      service.createJobFromFlat({
+        name: "Bad Reuse Worktree",
+        mode: "agent",
+        scheduleKind: "interval",
+        intervalMinutes: 60,
+        prompt: "hi",
+        sessionMode: "reuse_own",
+        isolation: "worktree",
+      }),
+      /worktree/,
+    );
+    await assert.rejects(
+      service.createJobFromFlat({
+        name: "Bad Local BaseBranch",
+        mode: "agent",
+        scheduleKind: "interval",
+        intervalMinutes: 60,
+        prompt: "hi",
+        isolation: "local",
+        baseBranch: "origin/main",
+      }),
+      /baseBranch/,
+    );
+    await assert.rejects(
+      service.saveJob({
+        name: "Bad SaveJob Reuse Archive",
+        enabled: true,
+        mode: "agent",
+        schedule: { kind: "interval", minutes: 60 },
+        agent: { prompt: "hi", silentWhenIdle: false, timeoutMs: 10_000, sessionMode: "reuse_own", archiveOnFinish: true },
+        notifyPolicy: "history_only",
+      }),
+      /archiveOnFinish/,
+    );
+    await assert.rejects(
+      service.saveJob({
+        name: "Bad SaveJob BaseBranch",
+        enabled: true,
+        mode: "agent",
+        schedule: { kind: "interval", minutes: 60 },
+        agent: { prompt: "hi", silentWhenIdle: false, timeoutMs: 10_000, sessionMode: "fresh", baseBranch: "origin/main" },
+        notifyPolicy: "history_only",
+      }),
+      /baseBranch/,
+    );
+    await assert.rejects(
+      service.saveJob({
+        name: "Bad SaveJob Worktree No Cwd",
+        enabled: true,
+        mode: "agent",
+        schedule: { kind: "interval", minutes: 60 },
+        agent: { prompt: "hi", silentWhenIdle: false, timeoutMs: 10_000, sessionMode: "fresh", isolation: "worktree" },
+        notifyPolicy: "history_only",
+      }),
+      /cwd/,
+    );
+    await assert.rejects(
+      service.createJobFromFlat({
+        name: "Bad Flat Worktree No Cwd",
+        mode: "agent",
+        scheduleKind: "interval",
+        intervalMinutes: 60,
+        prompt: "hi",
+        isolation: "worktree",
+      }),
+      /cwd/,
+    );
+
+    // Worktree with callerCwd fallback succeeds on createJobFromFlat, and clearing cwd via updateJobFromFlat is rejected
+    const { job: wtCallerCwdJob } = await service.createJobFromFlat(
+      {
+        name: "Worktree Caller Cwd",
+        mode: "agent",
+        scheduleKind: "interval",
+        intervalMinutes: 60,
+        prompt: "Audit with callerCwd",
+        isolation: "worktree",
+        silentWhenIdle: false,
+        notifyPolicy: "history_only",
+      },
+      { callerCwd: tempDir },
+    );
+    assert.equal(wtCallerCwdJob.agent?.cwd, tempDir);
+    assert.equal(wtCallerCwdJob.agent?.isolation, "worktree");
+    await assert.rejects(
+      service.updateJobFromFlat(wtCallerCwdJob.id, { cwd: "" }),
+      /cwd/,
+    );
+
+    // Switching a local job without cwd to worktree fails without cwd, and succeeds when cwd is supplied
+    const { job: localNoCwdJob } = await service.createJobFromFlat({
+      name: "Local No Cwd",
+      mode: "agent",
+      scheduleKind: "interval",
+      intervalMinutes: 60,
+      prompt: "Run locally",
+      silentWhenIdle: false,
+      notifyPolicy: "history_only",
+    });
+    await assert.rejects(
+      service.updateJobFromFlat(localNoCwdJob.id, { isolation: "worktree" }),
+      /cwd/,
+    );
+    const { job: upgradedToWorktree } = await service.updateJobFromFlat(localNoCwdJob.id, {
+      isolation: "worktree",
+      cwd: tempDir,
+    });
+    assert.equal(upgradedToWorktree.agent?.isolation, "worktree");
+    assert.equal(upgradedToWorktree.agent?.cwd, tempDir);
+
+    // saveJob with worktree + cwd succeeds
+    const savedWorktreeJob = await service.saveJob({
+      name: "SaveJob Worktree With Cwd",
+      enabled: true,
+      mode: "agent",
+      schedule: { kind: "interval", minutes: 60 },
+      agent: {
+        prompt: "hi",
+        cwd: tempDir,
+        silentWhenIdle: false,
+        timeoutMs: 10_000,
+        sessionMode: "fresh",
+        isolation: "worktree",
+      },
+      notifyPolicy: "history_only",
+    });
+    assert.equal(savedWorktreeJob.agent?.isolation, "worktree");
+    assert.equal(savedWorktreeJob.agent?.cwd, tempDir);
+
+    // 3. Worktree isolation (without and with baseBranch) sends exact payload and does NOT mkdir a non-existent repo path
+    const missingRepoDir = join(tempDir, "non-existent-repo");
+    const { job: wtJob1 } = await service.createJobFromFlat({
+      name: "Worktree Default Base",
+      mode: "agent",
+      scheduleKind: "interval",
+      intervalMinutes: 60,
+      cwd: missingRepoDir,
+      prompt: "Audit code",
+      isolation: "worktree",
+      silentWhenIdle: false,
+      notifyPolicy: "history_only",
+    });
+    const wtRun1 = await waitForRunCompletion(storage, wtJob1.id, (await runner.launchJob(wtJob1, "manual", new Date())).id);
+    assert.equal(wtRun1.status, "success");
+    assert.deepEqual(workspaceCreateCalls[0], {
+      source: { kind: "worktree", cwd: missingRepoDir, action: "branch-off" },
+      title: "[Automation] Worktree Default Base",
+      background: true,
+    });
+    await assert.rejects(stat(missingRepoDir), "worktree mode must not silently mkdir a missing repo path");
+
+    const { job: wtJob2 } = await service.createJobFromFlat({
+      name: "Worktree Explicit Base",
+      mode: "agent",
+      scheduleKind: "interval",
+      intervalMinutes: 60,
+      cwd: tempDir,
+      prompt: "Review diff",
+      isolation: "worktree",
+      baseBranch: "origin/main",
+      silentWhenIdle: false,
+      notifyPolicy: "history_only",
+    });
+    const wtRun2 = await waitForRunCompletion(storage, wtJob2.id, (await runner.launchJob(wtJob2, "manual", new Date())).id);
+    assert.equal(wtRun2.status, "success");
+    assert.deepEqual(workspaceCreateCalls[1], {
+      source: { kind: "worktree", cwd: tempDir, action: "branch-off", refName: "origin/main", baseBranch: "origin/main" },
+      title: "[Automation] Worktree Explicit Base",
+      background: true,
+    });
+    const wtLog2 = await storage.readRunLog(wtRun2.id);
+    assert.match(wtLog2.content, /Isolation: worktree/);
+    assert.match(wtLog2.content, /BaseBranch: origin\/main/);
+
+    // Switching wtJob2 from fresh (with worktree/baseBranch) to reuse_own cleanly strips fresh-only fields
+    const { job: switchedToReuse } = await service.updateJobFromFlat(wtJob2.id, { sessionMode: "reuse_own" });
+    assert.equal(switchedToReuse.agent?.sessionMode, "reuse_own");
+    assert.equal(switchedToReuse.agent?.isolation, undefined);
+    assert.equal(switchedToReuse.agent?.baseBranch, undefined);
+    assert.equal(switchedToReuse.agent?.archiveOnFinish, undefined);
+
+    // 4. Per-job modeId overrides global defaultAgent.modeId AND Auto unattended; provider switch clears modeId
+    await service.updateSettings({
+      ...(await service.getSettings()),
+      defaultAgent: { provider: "antigravity", model: "gemini-4-neon", modeId: "plan" },
+    });
+    const { job: modeJob } = await service.createJobFromFlat({
+      name: "Per-Job Mode Override",
+      mode: "agent",
+      scheduleKind: "interval",
+      intervalMinutes: 60,
+      cwd: tempDir,
+      prompt: "Execute changes",
+      provider: "antigravity",
+      modeId: "full-access",
+      silentWhenIdle: false,
+      notifyPolicy: "history_only",
+    });
+    await waitForRunCompletion(storage, modeJob.id, (await runner.launchJob(modeJob, "manual", new Date())).id);
+    assert.deepEqual(agentCreateConfigs[2], { provider: "antigravity/gemini-4-neon", modeId: "full-access" });
+
+    // Switching provider on update without supplying modeId clears stale provider-specific modeId -> resolves Auto ("yolo")
+    const { job: switchedProvider } = await service.updateJobFromFlat(modeJob.id, { provider: "kimi" });
+    assert.equal(switchedProvider.agent?.modeId, undefined);
+    await waitForRunCompletion(storage, switchedProvider.id, (await runner.launchJob(switchedProvider, "manual", new Date())).id);
+    assert.deepEqual(agentCreateConfigs[3], { provider: "kimi/k2", modeId: "yolo" });
+
+    // 5. Changing modeId on a bound reuse_own job resets persistentAgentId
+    const { job: reuseModeJob } = await service.createJobFromFlat({
+      name: "Reuse Mode Reset",
+      mode: "agent",
+      scheduleKind: "interval",
+      intervalMinutes: 60,
+      cwd: tempDir,
+      prompt: "Stay bound",
+      sessionMode: "reuse_own",
+      provider: "antigravity",
+      modeId: "plan",
+      silentWhenIdle: false,
+      notifyPolicy: "history_only",
+    });
+    const boundRun = await waitForRunCompletion(storage, reuseModeJob.id, (await runner.launchJob(reuseModeJob, "manual", new Date())).id);
+    assert.equal(boundRun.status, "success");
+    assert.ok((await storage.getJob(reuseModeJob.id))?.persistentAgentId);
+
+    const { job: afterModeChange } = await service.updateJobFromFlat(reuseModeJob.id, { modeId: "full-access" });
+    assert.equal(afterModeChange.agent?.modeId, "full-access");
+    assert.equal(afterModeChange.persistentAgentId, null, "changing modeId on reuse_own must reset persistentAgentId");
 
     await runner.cancelAll();
     await connection.stop();
