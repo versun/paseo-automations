@@ -54,9 +54,9 @@ interface ActiveRunMeta {
   jobId?: string;
   agentId?: string;
   silentWhenIdle: boolean;
-  /** Job this run may delete or pause; unset unless the job enables `allowSelfDelete`. */
+  /** Job this run may delete or pause; set for all `fresh` and `reuse_own` agent runs. */
   selfFinishJobId?: string;
-  /** Opt-in per-job clean CLI launch via Paseo `launchWrap`. */
+  /** Per-job clean CLI launch via Paseo `launchWrap` (default enabled for `fresh`/`reuse_own`). */
   cleanLaunch?: ActiveRunCleanLaunchMeta;
   /** Runtime note recorded when `agent.open.before` applies or skips clean-launch wrapping. */
   cleanLaunchNote?: string;
@@ -96,12 +96,12 @@ export const AUTOMATIONS_SYSTEM_PROMPT =
   "and `\"existing_agent\"` (continue an existing Paseo session by `targetAgentId`; incompatible with `silentWhenIdle`, use `preRunCommand` for zero-token gating). " +
   "For `fresh` agent runs, `archiveOnFinish` defaults to `true`: each finished run (completed, silent_idle, failed, or cancelled) archives its temporary background workspace/session without `force` while keeping the recurring job enabled and History/logs preserved; if Paseo archive safeguards or plugin warnings block archival, the workspace stays unarchived and the warning is recorded in History and the run log (set `archiveOnFinish: false` to keep workspaces). " +
   "For `fresh` runs, `isolation` supports `\"local\"` (default, existing directory) or `\"worktree\"` (isolated git worktree branched off `cwd`, with optional `baseBranch` ref); `modeId` optionally overrides the provider interaction mode per job. " +
-  "Set `cleanLaunch: true` on `fresh`/`reuse_own` agent jobs to launch the provider CLI via Paseo `launchWrap` with provider-specific clean flags (e.g. Pi `--no-extensions --no-skills --no-prompt-templates --no-themes --no-mcp`, OMP `--no-skills --no-title`, Antigravity `--include-default-customizations=false`, Devin `--config <empty-hooks> acp --process-model in-process`, Claude `--disable-slash-commands`) while keeping Paseo session management intact. " +
-  "Set `allowSelfDelete: true` only when the user wants a `fresh`/`reuse_own` job to delete or pause itself once it is no longer needed. " +
+  "For `fresh`/`reuse_own` agent jobs, `cleanLaunch` defaults to `true`: the provider CLI is launched via Paseo `launchWrap` with provider-specific clean flags (e.g. Pi `--no-extensions --no-skills --no-prompt-templates --no-themes --no-mcp`, OMP `--no-skills --no-title`, Antigravity `--include-default-customizations=false`, Devin `--config <empty-hooks> acp --process-model in-process`, Claude `--disable-slash-commands`) while keeping Paseo session management intact (set `cleanLaunch: false` to load user/project CLI extensions/plugins). " +
+  "`fresh` and `reuse_own` agent runs always have `automation_finish_self` enabled so they can delete or pause their own job once it is no longer needed (not available for `existing_agent`). " +
   "Set `notifyPolicy` (`\"on_result\"` default — notifies on output or failure, with optional silent-when-idle suppression; `\"history_only\"` — notifications off, history only, disables silent-when-idle) to control Paseo desktop, web, and mobile push notifications. " +
   "Use the unified `automations_list`, `automations_get`, `automations_update`, `automations_toggle`, `automations_run_now`, `automations_cancel`, `automations_delete`, `automations_runs`, and `automations_run_log` tools across both time-scheduled and event-triggered jobs " +
   "(deletion only stops future triggers — in-flight runs finish naturally, and History keeps the deleted job's runs/logs from the last 30 days by default, counted from each run's start time). " +
-  "Note: Paseo Automations does not yet mirror Paseo's native schedule `maxRuns` or `expiresIn` caps (use `once`, `allowSelfDelete`, or explicit pausing/deletion instead when default scheduler takeover is active). " +
+  "Note: Paseo Automations does not yet mirror Paseo's native schedule `maxRuns` or `expiresIn` caps (use `once`, `automation_finish_self`, or explicit pausing/deletion instead when default scheduler takeover is active). " +
   "Keep using Paseo's native `create_heartbeat` / `delete_heartbeat` ONLY for lightweight reminders that wake up THIS current conversation session without full automation scheduling, preRun gating, or run history.";
 
 const SharedExecutionFlatFields = {
@@ -144,12 +144,11 @@ const SharedExecutionFlatFields = {
   silentWhenIdle: z.boolean().optional().describe("When true and notifications are enabled, injects `automation_notify` and suppresses idle runs (default true for `fresh`/`reuse_own` with `notifyPolicy: \"on_result\"`; unsupported for `existing_agent` and disabled when `notifyPolicy` is `history_only`)"),
   sessionMode: AgentSessionModeSchema.optional().describe("Agent session mode: `fresh` (default), `reuse_own`, or `existing_agent`"),
   targetAgentId: z.string().optional().describe("Target Paseo agent ID (required when sessionMode is `existing_agent`)"),
-  allowSelfDelete: z.boolean().optional().describe("Let this job's own runs delete or pause this job via `automation_finish_self` (default false; `fresh`/`reuse_own` only). Changing it resets a bound `reuse_own` session"),
   cleanLaunch: z
     .boolean()
     .optional()
     .describe(
-      "Launch the provider CLI cleanly via Paseo launchWrap without user/project CLI extensions/plugins where supported (default false; `fresh`/`reuse_own` only; changing it resets a bound `reuse_own` session)",
+      "Launch the provider CLI cleanly via Paseo launchWrap without user/project CLI extensions/plugins where supported (default true; `fresh`/`reuse_own` only; set false to load CLI plugins; changing it resets a bound `reuse_own` session)",
     ),
   archiveOnFinish: z
     .boolean()

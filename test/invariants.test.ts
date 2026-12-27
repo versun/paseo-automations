@@ -201,7 +201,7 @@ test("invariant: AI management tools are deterministic, flat (no oneOf/anyOf), s
   }
 });
 
-test("invariant: automation_finish_self is never injected into interactive foreground sessions or non-opted-in automation runs", async () => {
+test("invariant: automation_finish_self is never injected into interactive foreground sessions and is always injected into plugin-owned persistent sessions", async () => {
   type HookHandler = (
     payload: {
       request: {
@@ -235,10 +235,10 @@ test("invariant: automation_finish_self is never injected into interactive foreg
       return { ...DEFAULT_PLUGIN_SETTINGS, exposeToAgents: true };
     },
     async getJobDetail(jobId: string) {
-      if (jobId !== "job_persist_no_opt") return null;
+      if (jobId !== "job_persist_legacy_false") return null;
       return {
         job: {
-          id: "job_persist_no_opt",
+          id: "job_persist_legacy_false",
           mode: "agent",
           notifyPolicy: "on_result",
           persistentAgentId: "agt_persist_1",
@@ -272,78 +272,19 @@ test("invariant: automation_finish_self is never injected into interactive foreg
     "interactive foreground session must never receive automation_finish_self",
   );
   assert.equal(
-    (interactive.appendSystemPrompt ?? []).some((p) => p.includes("automation_finish_self")),
+    (interactive.appendSystemPrompt ?? []).some((p) => p.includes("retire itself with `automation_finish_self`")),
     false,
     "interactive foreground session must not receive SELF_FINISH_PROMPT",
   );
 
-  // 2. Active fresh automation run whose job did not opt in to allowSelfDelete.
-  tools.registerRun("run_fresh_no_opt", { silentWhenIdle: true });
-  const freshNoOpt = await invokeHook(
-    {
-      request: {
-        purpose: "turn",
-        labels: { [AUTOMATION_JOB_LABEL]: "job_fresh_no_opt", [AUTOMATION_RUN_LABEL]: "run_fresh_no_opt" },
-        tools: [],
-      },
-    },
-    fakeContext,
-  );
-  assert.ok(freshNoOpt?.tools);
-  assert.ok(freshNoOpt.tools.some((t) => t.name === "automation_notify"));
-  assert.equal(
-    freshNoOpt.tools.some((t) => t.name === "automation_finish_self"),
-    false,
-    "fresh run without allowSelfDelete must never receive automation_finish_self",
-  );
-  assert.equal(
-    (freshNoOpt.appendSystemPrompt ?? []).some((p) => p.includes("automation_finish_self")),
-    false,
-    "fresh run without allowSelfDelete must not receive SELF_FINISH_PROMPT",
-  );
-  tools.clearRun("run_fresh_no_opt");
-
-  // 3. Active persistent reuse_own run whose job did not opt in to allowSelfDelete.
-  tools.registerRun("run_persist_no_opt", {
-    jobId: "job_persist_no_opt",
-    agentId: "agt_persist_1",
-    silentWhenIdle: true,
-  });
-  const persistActiveNoOpt = await invokeHook(
-    {
-      request: {
-        purpose: "turn",
-        agentId: "agt_persist_1",
-        labels: {
-          [AUTOMATION_JOB_LABEL]: "job_persist_no_opt",
-          [AUTOMATION_SESSION_MODE_LABEL]: "persistent",
-        },
-        tools: [],
-      },
-    },
-    fakeContext,
-  );
-  assert.ok(persistActiveNoOpt?.tools);
-  assert.ok(persistActiveNoOpt.tools.some((t) => t.name === "automation_notify"));
-  assert.equal(
-    persistActiveNoOpt.tools.some((t) => t.name === "automation_finish_self"),
-    false,
-    "active persistent run without allowSelfDelete must never receive automation_finish_self",
-  );
-  assert.equal(
-    (persistActiveNoOpt.appendSystemPrompt ?? []).some((p) => p.includes("automation_finish_self")),
-    false,
-  );
-  tools.clearRun("run_persist_no_opt");
-
-  // 4. Idle reopened persistent reuse_own session whose job did not opt in to allowSelfDelete.
-  const persistIdleNoOpt = await invokeHook(
+  // 2. Idle reopened persistent reuse_own session receives automation_finish_self even if legacy persisted job had allowSelfDelete: false.
+  const persistIdle = await invokeHook(
     {
       request: {
         purpose: "interactive",
         agentId: "agt_persist_1",
         labels: {
-          [AUTOMATION_JOB_LABEL]: "job_persist_no_opt",
+          [AUTOMATION_JOB_LABEL]: "job_persist_legacy_false",
           [AUTOMATION_SESSION_MODE_LABEL]: "persistent",
         },
         tools: [],
@@ -351,16 +292,16 @@ test("invariant: automation_finish_self is never injected into interactive foreg
     },
     fakeContext,
   );
-  assert.ok(persistIdleNoOpt?.tools);
-  assert.ok(persistIdleNoOpt.tools.some((t) => t.name === "automation_notify"));
+  assert.ok(persistIdle?.tools);
+  assert.ok(persistIdle.tools.some((t) => t.name === "automation_notify"));
   assert.equal(
-    persistIdleNoOpt.tools.some((t) => t.name === "automation_finish_self"),
-    false,
-    "idle persistent session without allowSelfDelete must never receive automation_finish_self",
+    persistIdle.tools.some((t) => t.name === "automation_finish_self"),
+    true,
+    "idle persistent session must always receive automation_finish_self",
   );
   assert.equal(
-    (persistIdleNoOpt.appendSystemPrompt ?? []).some((p) => p.includes("automation_finish_self")),
-    false,
+    (persistIdle.appendSystemPrompt ?? []).some((p) => p.includes("automation_finish_self")),
+    true,
   );
 });
 

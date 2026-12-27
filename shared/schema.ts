@@ -188,9 +188,9 @@ export const AgentExecutionSchema = z.object({
   timeoutMs: scriptTimeoutMsSchema("Agent timeoutMs", MIN_AGENT_TIMEOUT_MS, DEFAULT_AGENT_TIMEOUT_MS),
   sessionMode: AgentSessionModeSchema.optional(),
   targetAgentId: z.string().min(1).optional(),
-  /** Opt-in: lets this job's own `fresh`/`reuse_own` runs delete or pause this job (never other jobs). */
+  /** Always enabled for `fresh`/`reuse_own` runs (retained in schema for persisted compatibility; cannot be disabled). */
   allowSelfDelete: z.boolean().optional(),
-  /** Opt-in: launches the provider CLI via Paseo `launchWrap` with provider-specific clean flags (skip CLI extensions/plugins/hooks where supported; `fresh`/`reuse_own` only). */
+  /** Launches the provider CLI via Paseo `launchWrap` with provider-specific clean flags (effective default true; skip CLI extensions/plugins/hooks where supported; `fresh`/`reuse_own` only). */
   cleanLaunch: z.boolean().optional(),
   /** Whether `fresh` runs archive their background workspace when finished (effective default true). */
   archiveOnFinish: z.boolean().optional(),
@@ -227,11 +227,11 @@ export function resolveEffectiveArchiveOnFinish(
 /**
  * Returns true when an agent configuration change invalidates a bound `reuse_own`
  * persistent session (working directory, provider/model/thinking/mode, silent-when-idle
- * system prompt state, self-delete tool availability, or clean-launch wrapper state changed).
+ * system prompt state, or clean-launch wrapper state changed).
  */
 export function hasPersistentSessionConfigChanged(
-  prev: Pick<AgentExecution, "cwd" | "provider" | "model" | "thinking" | "modeId" | "silentWhenIdle" | "allowSelfDelete" | "cleanLaunch"> | null | undefined,
-  next: Pick<AgentExecution, "cwd" | "provider" | "model" | "thinking" | "modeId" | "silentWhenIdle" | "allowSelfDelete" | "cleanLaunch"> | null | undefined,
+  prev: Pick<AgentExecution, "cwd" | "provider" | "model" | "thinking" | "modeId" | "silentWhenIdle" | "cleanLaunch"> | null | undefined,
+  next: Pick<AgentExecution, "cwd" | "provider" | "model" | "thinking" | "modeId" | "silentWhenIdle" | "cleanLaunch"> | null | undefined,
 ): boolean {
   return (
     (prev?.cwd?.trim() ?? "") !== (next?.cwd?.trim() ?? "") ||
@@ -240,8 +240,7 @@ export function hasPersistentSessionConfigChanged(
     (prev?.thinking?.trim() ?? "") !== (next?.thinking?.trim() ?? "") ||
     (prev?.modeId?.trim() ?? "") !== (next?.modeId?.trim() ?? "") ||
     Boolean(prev?.silentWhenIdle) !== Boolean(next?.silentWhenIdle) ||
-    Boolean(prev?.allowSelfDelete) !== Boolean(next?.allowSelfDelete) ||
-    Boolean(prev?.cleanLaunch) !== Boolean(next?.cleanLaunch)
+    (prev?.cleanLaunch !== false) !== (next?.cleanLaunch !== false)
   );
 }
 
@@ -282,18 +281,14 @@ export function resolveEffectiveSilentWhenIdle(
 }
 
 export function resolveEffectiveAllowSelfDelete(job: Pick<AutomationJob, "mode" | "agent">): boolean {
-  return (
-    job.mode === "agent" &&
-    resolveAgentSessionMode(job.agent) !== "existing_agent" &&
-    job.agent?.allowSelfDelete === true
-  );
+  return job.mode === "agent" && resolveAgentSessionMode(job.agent) !== "existing_agent";
 }
 
 export function resolveEffectiveCleanLaunch(job: Pick<AutomationJob, "mode" | "agent">): boolean {
   return (
     job.mode === "agent" &&
     resolveAgentSessionMode(job.agent) !== "existing_agent" &&
-    job.agent?.cleanLaunch === true
+    job.agent?.cleanLaunch !== false
   );
 }
 

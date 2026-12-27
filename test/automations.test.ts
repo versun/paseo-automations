@@ -8239,7 +8239,11 @@ test("notifications gate silent-when-idle and skip-on-empty-output across servic
         (await scheduler.runJobNow(quietAgent.job)).id,
       );
       assert.equal(quietAgentRun.status, "success");
-      assert.equal(capturedPrompts.at(-1)?.length ?? 0, 0, "history_only agent must not receive SILENT_IDLE_PROMPT");
+      assert.equal(
+        (capturedPrompts.at(-1) ?? []).some((p) => p.includes("silent-when-idle")),
+        false,
+        "history_only agent must not receive SILENT_IDLE_PROMPT",
+      );
 
       // Re-enabling notifications defaults silentWhenIdle to true unless explicitly set to false
       const reenabledExplicitFalse = await service.updateJobFromFlat(quietAgent.job.id, {
@@ -8301,7 +8305,10 @@ test("notifications gate silent-when-idle and skip-on-empty-output across servic
         (await scheduler.runJobNow(unmigratedAgent)).id,
       );
       assert.equal(unmigratedRun.status, "success");
-      assert.equal(capturedPrompts.at(-1)?.length ?? 0, 0);
+      assert.equal(
+        (capturedPrompts.at(-1) ?? []).some((p) => p.includes("silent-when-idle")),
+        false,
+      );
     } finally {
       removeHook();
       await runner.cancelAll();
@@ -8494,7 +8501,6 @@ test("automation_finish_self lets opted-in runs delete or pause only their own j
     const createJob = async (
       name: string,
       extra: {
-        allowSelfDelete?: boolean;
         sessionMode?: "fresh" | "reuse_own";
         notifyPolicy?: "on_result" | "history_only";
       } = {},
@@ -8514,16 +8520,16 @@ test("automation_finish_self lets opted-in runs delete or pause only their own j
 
     const bystander = await createJob("Bystander");
 
-    // Default off: neither the tool nor its prompt is exposed.
+    // Always enabled by default for fresh/reuse_own: tool and prompt are exposed, idle run still skips if unused.
     duringRun = async (tool, opened) => {
-      assert.equal(tool, undefined);
-      assert.ok(!opened.appendSystemPrompt?.some((p) => p.includes("automation_finish_self")));
+      assert.ok(tool, "fresh run must always expose automation_finish_self");
+      assert.ok(opened.appendSystemPrompt?.some((p) => p.includes("automation_finish_self")));
     };
     assert.equal((await runOnce(bystander.id)).skipReason, "silent_idle");
 
     // Delete, in both plugin-owned session modes; silent-when-idle must not swallow the reason.
     for (const sessionMode of ["fresh", "reuse_own"] as const) {
-      const job = await createJob(`Retire ${sessionMode}`, { allowSelfDelete: true, sessionMode });
+      const job = await createJob(`Retire ${sessionMode}`, { sessionMode });
       let staleTool: RunTool | undefined;
       duringRun = async (tool, opened) => {
         assert.ok(tool, `${sessionMode} run must expose automation_finish_self`);
@@ -8544,9 +8550,8 @@ test("automation_finish_self lets opted-in runs delete or pause only their own j
       assert.equal(late.isError, true, "tool must be inert once the run has ended");
     }
 
-    // history_only (disables silentWhenIdle) + allowSelfDelete: no push notification, job deleted, assistantReply preserved.
+    // history_only (disables silentWhenIdle) + always-on self-finish: no push notification, job deleted, assistantReply preserved.
     const historyOnlyJob = await createJob("History Only Self Delete", {
-      allowSelfDelete: true,
       notifyPolicy: "history_only",
     });
     assistantReplyText = "Detailed final report: v3 rollout verified across all regions.";
@@ -8572,7 +8577,7 @@ test("automation_finish_self lets opted-in runs delete or pause only their own j
     );
 
     // Repeated automation_finish_self calls in one run: pause twice keeps only the latest single pause entry.
-    const doublePauseJob = await createJob("Double Pause", { allowSelfDelete: true });
+    const doublePauseJob = await createJob("Double Pause");
     duringRun = async (tool) => {
       const first = (await tool!.execute({ action: "pause", reason: "initial hesitation" })) as ToolResult;
       assert.ok(!first.isError, first.text);
@@ -8588,7 +8593,7 @@ test("automation_finish_self lets opted-in runs delete or pause only their own j
     assert.equal((doublePauseRun.resultText ?? "").match(/任务已由 Agent 暂停/g)?.length, 1);
 
     // Repeated automation_finish_self calls in one run: pause followed by delete keeps only the decisive delete entry.
-    const pauseThenDeleteJob = await createJob("Pause Then Delete", { allowSelfDelete: true });
+    const pauseThenDeleteJob = await createJob("Pause Then Delete");
     duringRun = async (tool) => {
       const paused = (await tool!.execute({ action: "pause", reason: "temporary pause" })) as ToolResult;
       assert.ok(!paused.isError, paused.text);
@@ -8606,7 +8611,6 @@ test("automation_finish_self lets opted-in runs delete or pause only their own j
 
     // reuse_own second reused run + reopening bound persistent session outside an active run.
     const reuseJob = await createJob("Reuse Second Run Retire", {
-      allowSelfDelete: true,
       sessionMode: "reuse_own",
     });
     duringRun = async (tool) => {
@@ -8666,7 +8670,7 @@ test("automation_finish_self lets opted-in runs delete or pause only their own j
     assert.match(reuseRun2.resultText ?? "", /finished on second reused run/);
 
     // Pause keeps the job; a failing run still records why the job stopped.
-    const pausable = await createJob("Pause me", { allowSelfDelete: true });
+    const pausable = await createJob("Pause me");
     agentFails = true;
     duringRun = async (tool) => {
       const res = (await tool!.execute({ action: "pause", reason: "looks finished" })) as ToolResult;
@@ -8678,10 +8682,25 @@ test("automation_finish_self lets opted-in runs delete or pause only their own j
     assert.equal(failed.status, "failed");
     assert.match(failed.error ?? "", /looks finished[\s\S]*provider exploded/);
 
-    // Permission revoked mid-run is honored.
-    const revoked = await createJob("Revoked", { allowSelfDelete: true });
+    // Cannot be disabled via saveJob (forced enabled for fresh/reuse_own); switching to existing_agent mid-run revokes it.
+    const cannotDisable = await service.saveJob({
+      name: "Hardcoded Self Delete",
+      enabled: true,
+      mode: "agent",
+      schedule: { kind: "interval", minutes: 60 },
+      agent: {
+        prompt: "ping",
+        silentWhenIdle: true,
+        allowSelfDelete: false,
+        timeoutMs: 10_000,
+      },
+      notifyPolicy: "on_result",
+    });
+    assert.equal(cannotDisable.agent?.allowSelfDelete, true);
+
+    const revoked = await createJob("Revoked");
     duringRun = async (tool) => {
-      await service.updateJobFromFlat(revoked.id, { allowSelfDelete: false });
+      await service.updateJobFromFlat(revoked.id, { sessionMode: "existing_agent", targetAgentId: "agent_x" });
       const res = (await tool!.execute({ action: "delete", reason: "nope" })) as ToolResult;
       assert.equal(res.isError, true);
     };
@@ -8689,11 +8708,7 @@ test("automation_finish_self lets opted-in runs delete or pause only their own j
     assert.ok(await storage.getJob(revoked.id));
     assert.equal((await storage.getJob(bystander.id))?.enabled, true, "other jobs stay untouched");
 
-    // existing_agent never supports it — both flat updates and direct service.saveJob reject it.
-    await assert.rejects(
-      () => service.updateJobFromFlat(revoked.id, { sessionMode: "existing_agent", targetAgentId: "agent_x", allowSelfDelete: true }),
-      /allowSelfDelete/,
-    );
+    // existing_agent never supports it — direct service.saveJob rejects explicit allowSelfDelete: true and strips it on switch.
     await assert.rejects(
       () =>
         service.saveJob({
@@ -8733,12 +8748,11 @@ test("automation_finish_self lets opted-in runs delete or pause only their own j
         }),
       /existing_agent.*allowSelfDelete/,
     );
-    await service.updateJobFromFlat(revoked.id, { allowSelfDelete: true });
+    const switchedBack = await service.updateJobFromFlat(revoked.id, { sessionMode: "fresh" });
+    assert.equal(switchedBack.job.agent?.allowSelfDelete, true);
     const switched = await service.updateJobFromFlat(revoked.id, { sessionMode: "existing_agent", targetAgentId: "agent_x" });
     assert.equal(switched.job.agent?.allowSelfDelete, undefined);
 
-    // Toggling it rebuilds a bound persistent session so its tool list refreshes.
-    assert.equal(hasPersistentSessionConfigChanged({ silentWhenIdle: true }, { silentWhenIdle: true, allowSelfDelete: true }), true);
     await storage.flush();
   } finally {
     await rm(tempDir, { recursive: true, force: true });

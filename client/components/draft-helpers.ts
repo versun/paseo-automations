@@ -84,7 +84,6 @@ export interface EditorFormState extends TriggerScheduleDraftFields {
   preRunTimeoutSec: string;
   preRunInjectOutput: boolean;
   silentWhenIdle: boolean;
-  agentAllowSelfDelete: boolean;
   agentCleanLaunch: boolean;
   agentTimeoutSec: string;
   notifyPolicy: CanonicalNotifyPolicy;
@@ -175,7 +174,7 @@ export const snapshotDraft = (v: EditorFormState): string => {
     : { ...maskedSchedule, skipOnEmptyOutput: false, silentWhenIdle: false };
   const maskedSession =
     v.mode !== "agent" || v.agentSessionMode === "existing_agent"
-      ? { ...maskedNotify, agentAllowSelfDelete: false, agentCleanLaunch: false, agentModeId: "" }
+      ? { ...maskedNotify, agentCleanLaunch: true, agentModeId: "" }
       : maskedNotify;
   const maskedFresh =
     v.mode !== "agent" || v.agentSessionMode !== "fresh"
@@ -279,8 +278,7 @@ export function buildFormState(
     preRunTimeoutSec: msToSecText(agent?.preRun?.timeoutMs ?? DEFAULT_PRE_RUN_TIMEOUT_MS),
     preRunInjectOutput: agent?.preRun?.injectOutput ?? true,
     silentWhenIdle: notifyEnabled ? (agent?.silentWhenIdle ?? true) : true,
-    agentAllowSelfDelete: agent?.allowSelfDelete ?? false,
-    agentCleanLaunch: agent?.cleanLaunch ?? false,
+    agentCleanLaunch: agent?.cleanLaunch ?? true,
     agentTimeoutSec: msToSecText(agent?.timeoutMs ?? DEFAULT_AGENT_TIMEOUT_MS),
     notifyPolicy,
   };
@@ -437,8 +435,8 @@ function buildExecutionFields(
         timeoutMs: secToMs(agentTimeout.value, editingJob?.agent?.timeoutMs),
         sessionMode: values.agentSessionMode,
         targetAgentId: isExisting ? values.agentTargetAgentId.trim() : undefined,
-        allowSelfDelete: !isExisting && values.agentAllowSelfDelete ? true : undefined,
-        cleanLaunch: !isExisting && values.agentCleanLaunch ? true : undefined,
+        allowSelfDelete: !isExisting ? true : undefined,
+        cleanLaunch: !isExisting ? values.agentCleanLaunch : undefined,
         archiveOnFinish: isFresh ? values.agentArchiveOnFinish : undefined,
         isolation: isFresh ? values.agentIsolation : undefined,
         baseBranch: isWorktree ? values.agentBaseBranch.trim() || undefined : undefined,

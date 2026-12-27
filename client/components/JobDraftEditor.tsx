@@ -423,7 +423,6 @@ export function useJobDraftForm({
           thinking: values.agentThinking,
           modeId: values.agentModeId,
           silentWhenIdle: effectiveSilentWhenIdle,
-          allowSelfDelete: values.agentAllowSelfDelete,
           cleanLaunch: values.agentCleanLaunch,
         },
       ),
@@ -1093,15 +1092,6 @@ export function DraftAdvancedPanel({
                 onToggle={() => form.setField("agentArchiveOnFinish", !values.agentArchiveOnFinish)}
                 theme={theme}
                 accessibilityLabel={t("editor.archiveOnFinish")}
-              />
-            </FieldRow>
-            <FieldRow label={t("editor.allowSelfDelete")} theme={theme} dimmed={isExistingSession}>
-              <ToggleSwitch
-                value={isExistingSession ? false : values.agentAllowSelfDelete}
-                disabled={isExistingSession}
-                onToggle={() => form.setField("agentAllowSelfDelete", !values.agentAllowSelfDelete)}
-                theme={theme}
-                accessibilityLabel={t("editor.allowSelfDelete")}
               />
             </FieldRow>
             <FieldRow label={t("editor.cleanLaunch")} theme={theme} dimmed={isExistingSession}>

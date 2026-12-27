@@ -75,10 +75,10 @@ function validateExecutionSpec(mode: "script" | "agent", script?: ScriptExecutio
         "指定已有会话模式（existing_agent）不支持无结果静默（silentWhenIdle）；如需零 token 门禁请使用前置门禁脚本（preRun）。",
       );
     }
-    if (agent.allowSelfDelete) {
+    if (agent.allowSelfDelete === true) {
       throw new Error("指定已有会话模式（existing_agent）不支持 allowSelfDelete；仅 fresh 与 reuse_own 会话可自行删除或暂停任务。");
     }
-    if (agent.cleanLaunch) {
+    if (agent.cleanLaunch === true) {
       throw new Error("指定已有会话模式（existing_agent）不支持 cleanLaunch；仅 fresh 与 reuse_own 会话支持干净启动。");
     }
   }
@@ -194,6 +194,7 @@ function normalizeExecutionSpec(
     const normalizedModel = normalizeAgentModelFields(rawAgent.provider, rawAgent.model);
     const sessionMode = resolveAgentSessionMode(rawAgent);
     const isFresh = sessionMode === "fresh";
+    const isExisting = sessionMode === "existing_agent";
     agent = {
       ...rawAgent,
       provider: normalizedModel.provider,
@@ -203,9 +204,11 @@ function normalizeExecutionSpec(
       cwd: cleanOpt(rawAgent.cwd),
       prompt: rawAgent.prompt.trim(),
       silentWhenIdle: notifyEnabled ? rawAgent.silentWhenIdle : false,
-      targetAgentId: sessionMode === "existing_agent" ? cleanOpt(rawAgent.targetAgentId) : undefined,
-      allowSelfDelete: rawAgent.allowSelfDelete ? true : undefined,
-      cleanLaunch: rawAgent.cleanLaunch ? true : undefined,
+      targetAgentId: isExisting ? cleanOpt(rawAgent.targetAgentId) : undefined,
+      // Self-finish is always enabled for fresh/reuse_own; preserve invalid explicit true on existing_agent for validation.
+      allowSelfDelete: isExisting ? (rawAgent.allowSelfDelete === true ? true : undefined) : true,
+      // Preserve explicit false on fresh/reuse_own (effective default true); strip non-conflicting values on existing_agent.
+      cleanLaunch: !isExisting ? rawAgent.cleanLaunch : rawAgent.cleanLaunch === true ? true : undefined,
       // Strip non-conflicting fresh-only defaults on non-fresh modes while preserving invalid explicit values for validation.
       archiveOnFinish: isFresh ? rawAgent.archiveOnFinish : rawAgent.archiveOnFinish === true ? true : undefined,
       isolation: isFresh ? rawAgent.isolation : rawAgent.isolation === "worktree" ? "worktree" : undefined,
@@ -334,7 +337,7 @@ function resolveSchedulePatch(existing: ScheduleRule, patch: FlatUpdateJobInput,
 const SCRIPT_ONLY_FIELDS = ["command", "args", "skipExitCodes", "skipOnEmptyOutput"] as const;
 const AGENT_ONLY_FIELDS = [
   "prompt", "provider", "model", "thinking", "modeId", "silentWhenIdle", "sessionMode", "targetAgentId",
-  "allowSelfDelete", "cleanLaunch", "archiveOnFinish", "isolation", "baseBranch", "resetSession",
+  "cleanLaunch", "archiveOnFinish", "isolation", "baseBranch", "resetSession",
   "preRunCommand", "preRunCwd", "preRunTimeoutMs", "preRunSkipExitCodes", "preRunInjectOutput",
 ] as const;
 
@@ -478,9 +481,6 @@ function buildFlatExecution(
     if (!nextTargetAgentId) throw new Error("会话模式为 existing_agent 时必须提供 `targetAgentId`。");
   }
 
-  if (patch.allowSelfDelete === true && effMode === "existing_agent") {
-    throw new Error("指定已有会话模式（existing_agent）不支持 allowSelfDelete；仅 fresh 与 reuse_own 会话可自行删除或暂停任务。");
-  }
   if (patch.cleanLaunch === true && effMode === "existing_agent") {
     throw new Error("指定已有会话模式（existing_agent）不支持 cleanLaunch；仅 fresh 与 reuse_own 会话支持干净启动。");
   }
@@ -550,7 +550,7 @@ function buildFlatExecution(
     timeoutMs: patch.timeoutMs ?? prev?.timeoutMs,
     sessionMode: nextSessionMode,
     targetAgentId: nextTargetAgentId,
-    allowSelfDelete: effMode === "existing_agent" ? undefined : patch.allowSelfDelete ?? prev?.allowSelfDelete,
+    allowSelfDelete: effMode === "existing_agent" ? undefined : true,
     cleanLaunch: effMode === "existing_agent" ? undefined : patch.cleanLaunch ?? prev?.cleanLaunch,
     archiveOnFinish: nextArchiveOnFinish,
     isolation: nextIsolation,
@@ -768,7 +768,7 @@ export class AutomationService {
   /** Applies a run's own `automation_finish_self` request; permission is re-checked inside the storage transaction. */
   async finishOwnJob(jobId: string, action: "delete" | "pause"): Promise<void> {
     const guard = (job: AutomationJob) => {
-      if (!resolveEffectiveAllowSelfDelete(job)) throw new Error("该任务未开启 allowSelfDelete，不能自行删除或暂停。");
+      if (!resolveEffectiveAllowSelfDelete(job)) throw new Error("该任务不支持自行删除或暂停。");
     };
     if (action === "pause") {
       await this.toggleJob(jobId, false, guard);

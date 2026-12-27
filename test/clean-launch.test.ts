@@ -539,7 +539,21 @@ test("cleanLaunch validation, persistent session reset, and draft-helpers round-
     /existing_agent.*cleanLaunch/,
   );
 
-  // resolveEffectiveCleanLaunch respects mode & sessionMode
+  // resolveEffectiveCleanLaunch defaults true for fresh/reuse_own, respects explicit false, and stays false for existing_agent
+  assert.equal(
+    resolveEffectiveCleanLaunch({
+      mode: "agent",
+      agent: { prompt: "x", silentWhenIdle: false, timeoutMs: 30_000 },
+    }),
+    true,
+  );
+  assert.equal(
+    resolveEffectiveCleanLaunch({
+      mode: "agent",
+      agent: { prompt: "x", silentWhenIdle: false, timeoutMs: 30_000, cleanLaunch: false },
+    }),
+    false,
+  );
   assert.equal(
     resolveEffectiveCleanLaunch({
       mode: "agent",
@@ -562,7 +576,21 @@ test("cleanLaunch validation, persistent session reset, and draft-helpers round-
     false,
   );
 
-  // Toggling cleanLaunch invalidates reuse_own persistent session
+  // Toggling cleanLaunch invalidates reuse_own persistent session (undefined and true are both effectively enabled)
+  assert.equal(
+    hasPersistentSessionConfigChanged(
+      { cwd: "/repo", provider: "pi", silentWhenIdle: false },
+      { cwd: "/repo", provider: "pi", silentWhenIdle: false, cleanLaunch: true },
+    ),
+    false,
+  );
+  assert.equal(
+    hasPersistentSessionConfigChanged(
+      { cwd: "/repo", provider: "pi", silentWhenIdle: false },
+      { cwd: "/repo", provider: "pi", silentWhenIdle: false, cleanLaunch: false },
+    ),
+    true,
+  );
   assert.equal(
     hasPersistentSessionConfigChanged(
       { cwd: "/repo", provider: "pi", silentWhenIdle: false, cleanLaunch: false },
@@ -604,7 +632,7 @@ test("cleanLaunch validation, persistent session reset, and draft-helpers round-
 
   // draft-helpers round-trip & masking
   const baseValues = buildFormState(null, "Asia/Shanghai", []);
-  assert.equal(baseValues.agentCleanLaunch, false);
+  assert.equal(baseValues.agentCleanLaunch, true);
   const existingA = { ...baseValues, mode: "agent" as const, agentSessionMode: "existing_agent" as const, agentCleanLaunch: false };
   const existingB = { ...existingA, agentCleanLaunch: true };
   assert.equal(
@@ -634,5 +662,28 @@ test("cleanLaunch validation, persistent session reset, and draft-helpers round-
   assert.equal(composed.ok, true);
   if (composed.ok) {
     assert.equal(composed.draft.agent?.cleanLaunch, true);
+  }
+
+  const composedOff = composeValidatedDraft(
+    {
+      ...baseValues,
+      name: "Non-Clean Pi Job",
+      mode: "agent",
+      agentPrompt: "Run checks",
+      agentProvider: "pi",
+      agentSessionMode: "fresh",
+      agentCleanLaunch: false,
+    },
+    null,
+    {
+      connections: [],
+      defaultTimeZone: "Asia/Shanghai",
+      t: ((k: string) => k) as Parameters<typeof composeValidatedDraft>[2]["t"],
+      locale: "en",
+    },
+  );
+  assert.equal(composedOff.ok, true);
+  if (composedOff.ok) {
+    assert.equal(composedOff.draft.agent?.cleanLaunch, false);
   }
 });

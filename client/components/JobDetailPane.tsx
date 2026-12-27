@@ -758,7 +758,6 @@ export function AutomationDetailPane({
                       {draftSessionMode === "fresh" && !form.values.agentArchiveOnFinish
                         ? t("detail.keepWorkspaceSuffix")
                         : ""}
-                      {form.values.agentAllowSelfDelete ? t("detail.allowSelfDeleteSuffix") : ""}
                       {form.values.agentCleanLaunch ? t("detail.cleanLaunchSuffix") : ""}
                     </Text>
                   ) : null}
