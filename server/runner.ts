@@ -28,6 +28,7 @@ import {
   resolveAgentWorkspaceIsolation,
   resolveEffectiveAllowSelfDelete,
   resolveEffectiveArchiveOnFinish,
+  resolveEffectiveCleanLaunch,
   resolveEffectiveSilentWhenIdle,
   resolveEffectiveSkipOnEmptyOutput,
   type AgentExecution,
@@ -341,6 +342,8 @@ async function resolveAgentProviderSpec(
   resolvePrimaryProvider = false,
 ): Promise<{
   providerSpec: string;
+  effectiveProvider: string;
+  launchWrapSupported: boolean;
   primaryProvider: string | null;
   modelMeta: ProviderModelOption | null;
   modes: readonly ProviderModeOption[] | null;
@@ -423,7 +426,14 @@ async function resolveAgentProviderSpec(
     }
   }
 
-  return { providerSpec: formatProviderSpec(effectiveProvider, resolvedModelId), primaryProvider, modelMeta, modes };
+  return {
+    providerSpec: formatProviderSpec(effectiveProvider, resolvedModelId),
+    effectiveProvider,
+    launchWrapSupported: entry?.launchWrap === true,
+    primaryProvider,
+    modelMeta,
+    modes,
+  };
 }
 
 interface TimelineEntryLike { item?: unknown; turnId?: unknown; seq?: unknown; seqStart?: unknown; seqEnd?: unknown }
@@ -1040,6 +1050,7 @@ export class AutomationRunner {
           agentId,
           silentWhenIdle: effectiveSilentWhenIdle,
           selfFinishJobId: resolveEffectiveAllowSelfDelete(job) ? job.id : undefined,
+          cleanLaunch: resolveEffectiveCleanLaunch(job) ? { enabled: true } : undefined,
         });
       }
       return {
@@ -1175,6 +1186,9 @@ export class AutomationRunner {
           ...(sessionMode === "reuse_own" ? { jobId: job.id } : {}),
           silentWhenIdle: resolveEffectiveSilentWhenIdle(job),
           selfFinishJobId: resolveEffectiveAllowSelfDelete(job) ? job.id : undefined,
+          cleanLaunch: resolveEffectiveCleanLaunch(job)
+            ? { enabled: true, launchWrapSupported: resolved.launchWrapSupported }
+            : undefined,
         });
         agentHandle = await workspaceHandle.agents.create({
           config: {
@@ -1450,6 +1464,8 @@ export class AutomationRunner {
       }
 
       const effectiveSilentWhenIdle = resolveEffectiveSilentWhenIdle(job);
+      const effectiveCleanLaunch = resolveEffectiveCleanLaunch(job);
+      const cleanLaunchNote = effectiveCleanLaunch ? this.agentTools.getCleanLaunchNote(run.id) : null;
       await writeAgentRunLog({
         endedAt,
         finishStatus,
@@ -1462,6 +1478,9 @@ export class AutomationRunner {
           ...(baseBranch ? [`BaseBranch: ${baseBranch}`] : []),
           `Provider: ${providerLabel}`,
           ...(effectiveModeId ? [`Mode: ${effectiveModeId}`] : []),
+          ...(effectiveCleanLaunch
+            ? [`CleanLaunch: ${cleanLaunchNote ?? (reusedSession ? "enabled (reused existing session)" : "enabled")}`]
+            : []),
           `CWD: ${effectiveCwdLog}`,
           `SilentWhenIdle: ${effectiveSilentWhenIdle}`,
           ...(sessionMode === "fresh" ? [`ArchiveOnFinish: ${effectiveArchiveOnFinish}`] : []),

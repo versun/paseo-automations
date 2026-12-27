@@ -78,6 +78,9 @@ function validateExecutionSpec(mode: "script" | "agent", script?: ScriptExecutio
     if (agent.allowSelfDelete) {
       throw new Error("指定已有会话模式（existing_agent）不支持 allowSelfDelete；仅 fresh 与 reuse_own 会话可自行删除或暂停任务。");
     }
+    if (agent.cleanLaunch) {
+      throw new Error("指定已有会话模式（existing_agent）不支持 cleanLaunch；仅 fresh 与 reuse_own 会话支持干净启动。");
+    }
   }
   if (sessionMode !== "fresh") {
     if (agent.archiveOnFinish === true) {
@@ -202,6 +205,7 @@ function normalizeExecutionSpec(
       silentWhenIdle: notifyEnabled ? rawAgent.silentWhenIdle : false,
       targetAgentId: sessionMode === "existing_agent" ? cleanOpt(rawAgent.targetAgentId) : undefined,
       allowSelfDelete: rawAgent.allowSelfDelete ? true : undefined,
+      cleanLaunch: rawAgent.cleanLaunch ? true : undefined,
       // Strip non-conflicting fresh-only defaults on non-fresh modes while preserving invalid explicit values for validation.
       archiveOnFinish: isFresh ? rawAgent.archiveOnFinish : rawAgent.archiveOnFinish === true ? true : undefined,
       isolation: isFresh ? rawAgent.isolation : rawAgent.isolation === "worktree" ? "worktree" : undefined,
@@ -330,7 +334,7 @@ function resolveSchedulePatch(existing: ScheduleRule, patch: FlatUpdateJobInput,
 const SCRIPT_ONLY_FIELDS = ["command", "args", "skipExitCodes", "skipOnEmptyOutput"] as const;
 const AGENT_ONLY_FIELDS = [
   "prompt", "provider", "model", "thinking", "modeId", "silentWhenIdle", "sessionMode", "targetAgentId",
-  "allowSelfDelete", "archiveOnFinish", "isolation", "baseBranch", "resetSession",
+  "allowSelfDelete", "cleanLaunch", "archiveOnFinish", "isolation", "baseBranch", "resetSession",
   "preRunCommand", "preRunCwd", "preRunTimeoutMs", "preRunSkipExitCodes", "preRunInjectOutput",
 ] as const;
 
@@ -477,6 +481,9 @@ function buildFlatExecution(
   if (patch.allowSelfDelete === true && effMode === "existing_agent") {
     throw new Error("指定已有会话模式（existing_agent）不支持 allowSelfDelete；仅 fresh 与 reuse_own 会话可自行删除或暂停任务。");
   }
+  if (patch.cleanLaunch === true && effMode === "existing_agent") {
+    throw new Error("指定已有会话模式（existing_agent）不支持 cleanLaunch；仅 fresh 与 reuse_own 会话支持干净启动。");
+  }
   if (effMode !== "fresh") {
     if (patch.archiveOnFinish === true) {
       throw new Error(`当前会话模式为 ${effMode}，不支持 archiveOnFinish；仅 fresh 会话支持完成后自动归档工作区。`);
@@ -544,6 +551,7 @@ function buildFlatExecution(
     sessionMode: nextSessionMode,
     targetAgentId: nextTargetAgentId,
     allowSelfDelete: effMode === "existing_agent" ? undefined : patch.allowSelfDelete ?? prev?.allowSelfDelete,
+    cleanLaunch: effMode === "existing_agent" ? undefined : patch.cleanLaunch ?? prev?.cleanLaunch,
     archiveOnFinish: nextArchiveOnFinish,
     isolation: nextIsolation,
     baseBranch: nextBaseBranch,

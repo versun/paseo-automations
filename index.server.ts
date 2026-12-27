@@ -2,6 +2,7 @@ import type { PluginRpcContract } from "@getpaseo/plugin";
 import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
 import type { ZodType, input as ZodInput, output as ZodOutput } from "zod";
 import { AutomationAgentTools } from "./server/agent-tools";
+import { CleanLaunchManager } from "./server/clean-launch";
 import { DaemonConnectionManager } from "./server/connection";
 import { DefaultNotificationDispatcher, PaseoNotifierChannel } from "./server/notifier";
 import { AutomationRunner } from "./server/runner";
@@ -32,6 +33,7 @@ import type { AutomationWatchEvent } from "./shared/schema";
 
 export default function contribute(server: PluginServerContext) {
   const storage = new AutomationStorage();
+  const cleanLaunch = new CleanLaunchManager({ dataDir: storage.getDataDir() });
   const connection = new DaemonConnectionManager();
   const notifier = new DefaultNotificationDispatcher();
   const paseoNotifier = new PaseoNotifierChannel(server.notifications);
@@ -81,6 +83,9 @@ export default function contribute(server: PluginServerContext) {
   });
 
   const ready = storage.init().then(async () => {
+    await cleanLaunch.ensureReady().catch((error) => {
+      console.error("[paseo-automations] Failed to prepare clean-launch wrapper assets:", error);
+    });
     connection.start();
     scheduler.start();
   });
@@ -92,6 +97,7 @@ export default function contribute(server: PluginServerContext) {
     onAttachPaseo: (paseo) => connection.attach(paseo),
     service,
     ready,
+    cleanLaunch,
   });
 
   const prepare = async (context: PluginHandlerContext) => {

@@ -1,5 +1,11 @@
 import type { PaseoApi } from "@getpaseo/client";
-import { defineAgentTool, type AgentToolDefinition, type AgentToolResult, type PluginServerContext } from "@getpaseo/plugin/server";
+import {
+  defineAgentTool,
+  type AgentToolDefinition,
+  type AgentToolResult,
+  type PluginLaunchWrap,
+  type PluginServerContext,
+} from "@getpaseo/plugin/server";
 import { z } from "zod";
 import { formatErrorMessage } from "../shared/error-kind";
 import {
@@ -25,8 +31,10 @@ import {
   resolveAgentWorkspaceIsolation,
   resolveEffectiveAllowSelfDelete,
   resolveEffectiveArchiveOnFinish,
+  resolveEffectiveCleanLaunch,
   resolveEffectiveSilentWhenIdle,
 } from "../shared/schema";
+import type { CleanLaunchManager } from "./clean-launch";
 import type { AutomationService } from "./service";
 
 export interface ExplicitNotificationRecord {
@@ -37,12 +45,21 @@ export interface ExplicitNotificationRecord {
   selfFinish?: "delete" | "pause";
 }
 
+interface ActiveRunCleanLaunchMeta {
+  enabled: boolean;
+  launchWrapSupported?: boolean;
+}
+
 interface ActiveRunMeta {
   jobId?: string;
   agentId?: string;
   silentWhenIdle: boolean;
   /** Job this run may delete or pause; unset unless the job enables `allowSelfDelete`. */
   selfFinishJobId?: string;
+  /** Opt-in per-job clean CLI launch via Paseo `launchWrap`. */
+  cleanLaunch?: ActiveRunCleanLaunchMeta;
+  /** Runtime note recorded when `agent.open.before` applies or skips clean-launch wrapping. */
+  cleanLaunchNote?: string;
   injectable: boolean;
   notifications: ExplicitNotificationRecord[];
 }
@@ -51,6 +68,7 @@ export interface AgentToolsInstallOptions {
   onAttachPaseo?: (paseo: PaseoApi) => void;
   service?: AutomationService;
   ready?: Promise<void>;
+  cleanLaunch?: CleanLaunchManager;
 }
 
 const SILENT_IDLE_PROMPT =
@@ -78,6 +96,7 @@ export const AUTOMATIONS_SYSTEM_PROMPT =
   "and `\"existing_agent\"` (continue an existing Paseo session by `targetAgentId`; incompatible with `silentWhenIdle`, use `preRunCommand` for zero-token gating). " +
   "For `fresh` agent runs, `archiveOnFinish` defaults to `true`: each finished run (completed, silent_idle, failed, or cancelled) archives its temporary background workspace/session without `force` while keeping the recurring job enabled and History/logs preserved; if Paseo archive safeguards or plugin warnings block archival, the workspace stays unarchived and the warning is recorded in History and the run log (set `archiveOnFinish: false` to keep workspaces). " +
   "For `fresh` runs, `isolation` supports `\"local\"` (default, existing directory) or `\"worktree\"` (isolated git worktree branched off `cwd`, with optional `baseBranch` ref); `modeId` optionally overrides the provider interaction mode per job. " +
+  "Set `cleanLaunch: true` on `fresh`/`reuse_own` agent jobs to launch the provider CLI via Paseo `launchWrap` with provider-specific clean flags (e.g. Pi `--no-extensions --no-skills --no-prompt-templates --no-themes --no-mcp`, OMP `--no-skills --no-title`, Antigravity `--include-default-customizations=false`, Devin `--config <empty-hooks> acp --process-model in-process`, Claude `--disable-slash-commands`) while keeping Paseo session management intact. " +
   "Set `allowSelfDelete: true` only when the user wants a `fresh`/`reuse_own` job to delete or pause itself once it is no longer needed. " +
   "Set `notifyPolicy` (`\"on_result\"` default — notifies on output or failure, with optional silent-when-idle suppression; `\"history_only\"` — notifications off, history only, disables silent-when-idle) to control Paseo desktop, web, and mobile push notifications. " +
   "Use the unified `automations_list`, `automations_get`, `automations_update`, `automations_toggle`, `automations_run_now`, `automations_cancel`, `automations_delete`, `automations_runs`, and `automations_run_log` tools across both time-scheduled and event-triggered jobs " +
@@ -126,6 +145,12 @@ const SharedExecutionFlatFields = {
   sessionMode: AgentSessionModeSchema.optional().describe("Agent session mode: `fresh` (default), `reuse_own`, or `existing_agent`"),
   targetAgentId: z.string().optional().describe("Target Paseo agent ID (required when sessionMode is `existing_agent`)"),
   allowSelfDelete: z.boolean().optional().describe("Let this job's own runs delete or pause this job via `automation_finish_self` (default false; `fresh`/`reuse_own` only). Changing it resets a bound `reuse_own` session"),
+  cleanLaunch: z
+    .boolean()
+    .optional()
+    .describe(
+      "Launch the provider CLI cleanly via Paseo launchWrap without user/project CLI extensions/plugins where supported (default false; `fresh`/`reuse_own` only; changing it resets a bound `reuse_own` session)",
+    ),
   archiveOnFinish: z
     .boolean()
     .optional()
@@ -674,25 +699,79 @@ function createSelfFinishTool(
   });
 }
 
-const withRunTools = <T extends { tools: AgentToolDefinition[]; appendSystemPrompt?: string[] }>(
+const withRunTools = <T extends { tools: AgentToolDefinition[]; appendSystemPrompt?: string[]; wrap?: PluginLaunchWrap }>(
   request: T,
   notifyTool: AgentToolDefinition,
   silentWhenIdle: boolean,
   selfFinishTool: AgentToolDefinition | null,
+  wrap?: PluginLaunchWrap,
 ): T => {
   const prompts = [...(silentWhenIdle ? [SILENT_IDLE_PROMPT] : []), ...(selfFinishTool ? [SELF_FINISH_PROMPT] : [])];
   return {
     ...request,
     tools: [...request.tools, notifyTool, ...(selfFinishTool ? [selfFinishTool] : [])],
     appendSystemPrompt: prompts.length ? [...(request.appendSystemPrompt ?? []), ...prompts] : request.appendSystemPrompt,
+    ...(wrap ? { wrap } : {}),
   };
 };
+
+async function resolveProviderLaunchWrapSupport(paseo: PaseoApi | undefined, providerId: string): Promise<boolean> {
+  if (!providerId || typeof paseo?.providers?.snapshot !== "function") return false;
+  try {
+    const snapshot = await paseo.providers.snapshot();
+    const entries = (snapshot?.entries ?? []) as ReadonlyArray<{ provider?: string; launchWrap?: boolean }>;
+    return entries.some((entry) => entry.provider === providerId && entry.launchWrap === true);
+  } catch {
+    return false;
+  }
+}
+
+async function resolveCleanLaunchWrap(params: {
+  enabled: boolean;
+  launchWrapSupported?: boolean;
+  existingWrap?: PluginLaunchWrap;
+  providerId: string;
+  cleanLaunch?: CleanLaunchManager;
+  paseo?: PaseoApi;
+  recordNote?: (note: string) => void;
+}): Promise<PluginLaunchWrap | undefined> {
+  if (!params.enabled) return undefined;
+  if (!params.cleanLaunch) {
+    params.recordNote?.("skipped (clean-launch manager unavailable)");
+    return undefined;
+  }
+  if (params.existingWrap) {
+    params.recordNote?.("skipped (launch wrap already set by another plugin)");
+    return undefined;
+  }
+  const supported =
+    params.launchWrapSupported !== undefined
+      ? params.launchWrapSupported
+      : await resolveProviderLaunchWrapSupport(params.paseo, params.providerId);
+  if (!supported) {
+    params.recordNote?.(`skipped (provider ${params.providerId || "unknown"} does not advertise launchWrap)`);
+    return undefined;
+  }
+  try {
+    const built = await params.cleanLaunch.buildLaunchWrap(params.providerId);
+    params.recordNote?.(built.note);
+    return built.wrap ?? undefined;
+  } catch (error) {
+    const reason = formatErrorMessage(error);
+    console.error("[paseo-automations] Failed to prepare clean-launch wrap:", error);
+    params.recordNote?.(`skipped (${reason})`);
+    return undefined;
+  }
+}
 
 export class AutomationAgentTools {
   private readonly activeRuns = new Map<string, ActiveRunMeta>();
   private readonly activeRunIdByJob = new Map<string, string>();
 
-  registerRun(runId: string, meta: Pick<ActiveRunMeta, "jobId" | "agentId" | "silentWhenIdle" | "selfFinishJobId">): void {
+  registerRun(
+    runId: string,
+    meta: Pick<ActiveRunMeta, "jobId" | "agentId" | "silentWhenIdle" | "selfFinishJobId" | "cleanLaunch">,
+  ): void {
     this.activeRuns.set(runId, { ...meta, injectable: true, notifications: [] });
     if (meta.jobId) this.activeRunIdByJob.set(meta.jobId, runId);
   }
@@ -711,6 +790,10 @@ export class AutomationAgentTools {
 
   getNotifications(runId: string): ExplicitNotificationRecord[] {
     return [...(this.activeRuns.get(runId)?.notifications ?? [])];
+  }
+
+  getCleanLaunchNote(runId: string): string | null {
+    return this.activeRuns.get(runId)?.cleanLaunchNote ?? null;
   }
 
   clearRun(runId: string): void {
@@ -735,10 +818,14 @@ export class AutomationAgentTools {
         const activeTracked = activeRunId ? this.activeRuns.get(activeRunId) : undefined;
         let silentWhenIdle = false;
         let allowSelfDelete = false;
+        let cleanLaunchEnabled = false;
+        let launchWrapSupported: boolean | undefined;
 
         if (activeTracked?.injectable && (!activeTracked.agentId || activeTracked.agentId === request.agentId)) {
           silentWhenIdle = activeTracked.silentWhenIdle;
           allowSelfDelete = activeTracked.selfFinishJobId === jobId;
+          cleanLaunchEnabled = Boolean(activeTracked.cleanLaunch?.enabled);
+          launchWrapSupported = activeTracked.cleanLaunch?.launchWrapSupported;
         } else if (options.service) {
           try {
             await ready;
@@ -754,6 +841,7 @@ export class AutomationAgentTools {
             }
             silentWhenIdle = resolveEffectiveSilentWhenIdle(target);
             allowSelfDelete = resolveEffectiveAllowSelfDelete(target);
+            cleanLaunchEnabled = resolveEffectiveCleanLaunch(target);
           } catch (error) {
             console.error("[paseo-automations] Failed to inspect persistent automation job in agent.open.before:", error);
             return;
@@ -761,6 +849,20 @@ export class AutomationAgentTools {
         } else {
           return;
         }
+
+        const wrap = await resolveCleanLaunchWrap({
+          enabled: cleanLaunchEnabled,
+          launchWrapSupported,
+          existingWrap: request.wrap,
+          providerId: request.provider,
+          cleanLaunch: options.cleanLaunch,
+          paseo: context.paseo,
+          recordNote: activeTracked
+            ? (note) => {
+                activeTracked.cleanLaunchNote = note;
+              }
+            : undefined,
+        });
 
         const resolveTarget = () => {
           const curId = this.activeRunIdByJob.get(jobId);
@@ -772,6 +874,7 @@ export class AutomationAgentTools {
           createAutomationNotifyTool(resolveTarget, { jobId }),
           silentWhenIdle,
           allowSelfDelete && options.service ? createSelfFinishTool(options.service, jobId, resolveTarget) : null,
+          wrap,
         );
       }
 
@@ -780,6 +883,17 @@ export class AutomationAgentTools {
       if (runId) {
         const tracked = this.activeRuns.get(runId);
         if (!tracked?.injectable) return;
+        const wrap = await resolveCleanLaunchWrap({
+          enabled: Boolean(tracked.cleanLaunch?.enabled),
+          launchWrapSupported: tracked.cleanLaunch?.launchWrapSupported,
+          existingWrap: request.wrap,
+          providerId: request.provider,
+          cleanLaunch: options.cleanLaunch,
+          paseo: context.paseo,
+          recordNote: (note) => {
+            tracked.cleanLaunchNote = note;
+          },
+        });
         const resolveTarget = () => {
           const cur = this.activeRuns.get(runId);
           return cur?.injectable ? { runId, tracked: cur } : null;
@@ -791,6 +905,7 @@ export class AutomationAgentTools {
           tracked.selfFinishJobId && options.service
             ? createSelfFinishTool(options.service, tracked.selfFinishJobId, resolveTarget)
             : null,
+          wrap,
         );
       }
 
