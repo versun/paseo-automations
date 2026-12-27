@@ -325,6 +325,10 @@ export class AutomationStorage {
     this.statusSummaryPath = join(baseDir, "status-summary.json");
   }
 
+  getDataDir(): string {
+    return this.baseDir;
+  }
+
   private enqueue<T>(task: () => Promise<T>): Promise<T> {
     const next = this.queue.then(task);
     this.queue = next.catch(() => {});

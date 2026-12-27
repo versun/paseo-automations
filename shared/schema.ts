@@ -190,6 +190,8 @@ export const AgentExecutionSchema = z.object({
   targetAgentId: z.string().min(1).optional(),
   /** Opt-in: lets this job's own `fresh`/`reuse_own` runs delete or pause this job (never other jobs). */
   allowSelfDelete: z.boolean().optional(),
+  /** Opt-in: launches the provider CLI via Paseo `launchWrap` with provider-specific clean flags (skip CLI extensions/plugins/hooks where supported; `fresh`/`reuse_own` only). */
+  cleanLaunch: z.boolean().optional(),
   /** Whether `fresh` runs archive their background workspace when finished (effective default true). */
   archiveOnFinish: z.boolean().optional(),
   /** Workspace isolation for `fresh` runs (`"local"` default, or `"worktree"`). */
@@ -225,11 +227,11 @@ export function resolveEffectiveArchiveOnFinish(
 /**
  * Returns true when an agent configuration change invalidates a bound `reuse_own`
  * persistent session (working directory, provider/model/thinking/mode, silent-when-idle
- * system prompt state, or self-delete tool availability changed).
+ * system prompt state, self-delete tool availability, or clean-launch wrapper state changed).
  */
 export function hasPersistentSessionConfigChanged(
-  prev: Pick<AgentExecution, "cwd" | "provider" | "model" | "thinking" | "modeId" | "silentWhenIdle" | "allowSelfDelete"> | null | undefined,
-  next: Pick<AgentExecution, "cwd" | "provider" | "model" | "thinking" | "modeId" | "silentWhenIdle" | "allowSelfDelete"> | null | undefined,
+  prev: Pick<AgentExecution, "cwd" | "provider" | "model" | "thinking" | "modeId" | "silentWhenIdle" | "allowSelfDelete" | "cleanLaunch"> | null | undefined,
+  next: Pick<AgentExecution, "cwd" | "provider" | "model" | "thinking" | "modeId" | "silentWhenIdle" | "allowSelfDelete" | "cleanLaunch"> | null | undefined,
 ): boolean {
   return (
     (prev?.cwd?.trim() ?? "") !== (next?.cwd?.trim() ?? "") ||
@@ -238,7 +240,8 @@ export function hasPersistentSessionConfigChanged(
     (prev?.thinking?.trim() ?? "") !== (next?.thinking?.trim() ?? "") ||
     (prev?.modeId?.trim() ?? "") !== (next?.modeId?.trim() ?? "") ||
     Boolean(prev?.silentWhenIdle) !== Boolean(next?.silentWhenIdle) ||
-    Boolean(prev?.allowSelfDelete) !== Boolean(next?.allowSelfDelete)
+    Boolean(prev?.allowSelfDelete) !== Boolean(next?.allowSelfDelete) ||
+    Boolean(prev?.cleanLaunch) !== Boolean(next?.cleanLaunch)
   );
 }
 
@@ -283,6 +286,14 @@ export function resolveEffectiveAllowSelfDelete(job: Pick<AutomationJob, "mode" 
     job.mode === "agent" &&
     resolveAgentSessionMode(job.agent) !== "existing_agent" &&
     job.agent?.allowSelfDelete === true
+  );
+}
+
+export function resolveEffectiveCleanLaunch(job: Pick<AutomationJob, "mode" | "agent">): boolean {
+  return (
+    job.mode === "agent" &&
+    resolveAgentSessionMode(job.agent) !== "existing_agent" &&
+    job.agent?.cleanLaunch === true
   );
 }
 

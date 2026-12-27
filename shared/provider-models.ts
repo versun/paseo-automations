@@ -14,6 +14,7 @@ export interface ProviderCatalogEntry {
   models?: readonly ProviderModelOption[];
   modes?: readonly ProviderModeOption[];
   defaultModeId?: string | null;
+  launchWrap?: boolean;
 }
 export interface ResolvedModelTarget {
   provider: string; providerLabel: string; model: ProviderModelOption; modelId: string; modelLabel: string;

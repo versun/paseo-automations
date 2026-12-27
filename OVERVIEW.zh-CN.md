@@ -11,6 +11,7 @@
   - `reuse_own` — 跨运行复用的任务专属持久会话
   - `existing_agent` — 继续指定的已有交互式 Paseo 会话
   - 交互模式 — 新建后台会话优先使用任务级 `modeId` 覆盖，否则跟随设置中的全局模式；“自动”优先选择 Provider 标记为无人值守或名为 Full/YOLO 的模式，无可用项时交由 Provider 默认模式控制
+  - 干净启动 — 可选的任务级 `cleanLaunch` 开关（默认关闭，支持 `fresh` 与 `reuse_own`）通过 Paseo `launchWrap` 钩子以干净参数拉起底层 Provider CLI（Pi 完整隔离 `--no-extensions --no-skills --no-prompt-templates --no-themes --no-mcp`；Antigravity、Devin、Claude、OMP 尽力隔离；其他 Provider 原样透传），同时保留 Paseo 会话管理与工具能力
 - **任务自行退役**：开启任务的 `allowSelfDelete` 开关（默认关闭）后，`fresh` 与 `reuse_own` 运行可通过 `automation_finish_self` 删除或暂停自身任务；原因保留在 History 中，并在任务通知开启时推送。
 - **仓库事件触发**：轮询 GitHub、Gitea 与 GitLab（含自托管实例）的 issues、PR/MR、CI 流水线结果与 releases，支持按状态、标签、分支、CI 结论、机器人作者、草稿及评论过滤。
 - **工作区与 AI 工具**：提供 Today、Upcoming、All、History 视图（支持全部 / 成功 / 失败筛选）与内联编辑；向交互式 Agent 暴露 `automations_*` 工具；支持在设置中一键接管为 Paseo 默认调度模块（保留原生 heartbeats）。

@@ -3,6 +3,7 @@ import { useRpc } from "@getpaseo/plugin/client";
 import { Icon, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Pressable, Text, View, type TextStyle, type ViewStyle } from "react-native";
+import { resolveCleanLaunchProfile } from "../../shared/clean-launch";
 import { saveJobRpc } from "../../shared/rpc";
 import { formatScheduleHuman, isValidTimeZone } from "../../shared/schedule-time";
 import {
@@ -423,6 +424,7 @@ export function useJobDraftForm({
           modeId: values.agentModeId,
           silentWhenIdle: effectiveSilentWhenIdle,
           allowSelfDelete: values.agentAllowSelfDelete,
+          cleanLaunch: values.agentCleanLaunch,
         },
       ),
   );
@@ -817,6 +819,18 @@ export function DraftAdvancedPanel({
   const isExistingSession = values.agentSessionMode === "existing_agent";
   const isFreshSession = values.agentSessionMode === "fresh";
   const isWorktree = isFreshSession && values.agentIsolation === "worktree";
+  const effectiveCleanProvider = values.agentProvider.trim() || defaultAgent.provider.trim();
+  const cleanLaunchProfile = resolveCleanLaunchProfile(effectiveCleanProvider);
+  const cleanLaunchHint =
+    values.mode !== "agent" || isExistingSession || !values.agentCleanLaunch
+      ? null
+      : cleanLaunchProfile?.level === "full"
+        ? t("editor.cleanLaunchHintFull", { flags: cleanLaunchProfile.flagsSummary })
+        : cleanLaunchProfile
+          ? t("editor.cleanLaunchHintPartial", { flags: cleanLaunchProfile.flagsSummary })
+          : effectiveCleanProvider
+            ? t("editor.cleanLaunchHintGeneric")
+            : t("editor.cleanLaunchHintAuto");
   const notifyEnabled = isNotifyEnabled(values.notifyPolicy);
   const notifyWarning = !notifyEnabled
     ? null
@@ -1090,6 +1104,20 @@ export function DraftAdvancedPanel({
                 accessibilityLabel={t("editor.allowSelfDelete")}
               />
             </FieldRow>
+            <FieldRow label={t("editor.cleanLaunch")} theme={theme} dimmed={isExistingSession}>
+              <ToggleSwitch
+                value={isExistingSession ? false : values.agentCleanLaunch}
+                disabled={isExistingSession}
+                onToggle={() => form.setField("agentCleanLaunch", !values.agentCleanLaunch)}
+                theme={theme}
+                accessibilityLabel={t("editor.cleanLaunch")}
+              />
+            </FieldRow>
+            {cleanLaunchHint ? (
+              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11, lineHeight: 16 }}>
+                {cleanLaunchHint}
+              </Text>
+            ) : null}
           </>
         ) : null}
         {form.willResetPersistentSession ? (
