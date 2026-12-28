@@ -6,6 +6,7 @@ import {
   formatTimeoutSecHint,
   isNotifyEnabled,
   parseCommaList,
+  resolveCleanLaunchHint,
   resolveDisplayPollMinutes,
   resolveScheduleRule,
   runDraftFlush,
@@ -820,6 +821,52 @@ test("agentCleanLaunch defaults on, round-trips false/true, and is masked for sc
     snapshotDraft({ ...freshInitial, agentCleanLaunch: false }),
     snapshotDraft(freshInitial),
   );
+});
+
+test("resolveCleanLaunchHint hides full isolation (including Paseo primary Pi) and distinguishes partial, generic, and auto", () => {
+  const base = {
+    mode: "agent" as const,
+    sessionMode: "fresh" as const,
+    cleanLaunch: true,
+    jobProvider: "",
+    defaultProvider: "",
+    primaryProvider: undefined as string | null | undefined,
+  };
+
+  // Hidden when not applicable (script, existing_agent, or disabled)
+  assert.equal(resolveCleanLaunchHint({ ...base, mode: "script", jobProvider: "claude" }, fakeT), null);
+  assert.equal(resolveCleanLaunchHint({ ...base, sessionMode: "existing_agent", jobProvider: "claude" }, fakeT), null);
+  assert.equal(resolveCleanLaunchHint({ ...base, cleanLaunch: false, jobProvider: "claude" }, fakeT), null);
+
+  // Full isolation (Pi) hides the hint across job, default, primary, and provider/model slash syntax
+  assert.equal(resolveCleanLaunchHint({ ...base, jobProvider: "pi" }, fakeT), null);
+  assert.equal(resolveCleanLaunchHint({ ...base, jobProvider: "pi/claude-sonnet" }, fakeT), null);
+  assert.equal(resolveCleanLaunchHint({ ...base, defaultProvider: "pi" }, fakeT), null);
+  assert.equal(resolveCleanLaunchHint({ ...base, primaryProvider: "pi" }, fakeT), null);
+
+  // Partial isolation shows flags across job, default, and primary providers
+  assert.match(
+    resolveCleanLaunchHint({ ...base, jobProvider: "claude" }, fakeT) ?? "",
+    /^editor\.cleanLaunchHintPartial:.*--disable-slash-commands/,
+  );
+  assert.match(
+    resolveCleanLaunchHint({ ...base, primaryProvider: "antigravity" }, fakeT) ?? "",
+    /^editor\.cleanLaunchHintPartial:.*--include-default-customizations=false/,
+  );
+
+  // Job provider overrides default/primary
+  assert.equal(
+    resolveCleanLaunchHint({ ...base, jobProvider: "pi", defaultProvider: "claude", primaryProvider: "claude" }, fakeT),
+    null,
+  );
+  assert.match(
+    resolveCleanLaunchHint({ ...base, jobProvider: "codex", primaryProvider: "pi" }, fakeT) ?? "",
+    /^editor\.cleanLaunchHintGeneric$/,
+  );
+
+  // Unknown provider (including via primary) falls back to generic; unresolved empty falls back to auto
+  assert.equal(resolveCleanLaunchHint({ ...base, primaryProvider: "codex" }, fakeT), "editor.cleanLaunchHintGeneric");
+  assert.equal(resolveCleanLaunchHint(base, fakeT), "editor.cleanLaunchHintAuto");
 });
 
 test("formatTimeoutSecHint formats valid >=60s inputs and ignores sub-minute or out-of-range values", () => {

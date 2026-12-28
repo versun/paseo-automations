@@ -248,7 +248,6 @@
     "archiveOnFinish": "Archive workspace on finish",
     "silentWhenIdle": "Silent when idle",
     "cleanLaunch": "Clean launch (skip CLI plugins)",
-    "cleanLaunchHintFull": "Full CLI isolation ({{flags}}); Paseo session tools stay available.",
     "cleanLaunchHintPartial": "Best-effort CLI isolation ({{flags}}); CLI plugins without a disable flag may still load.",
     "cleanLaunchHintGeneric": "Matches the provider CLI via Paseo launchWrap; passes through unchanged if no clean flags are known.",
     "cleanLaunchHintAuto": "Follows the active Paseo provider via launchWrap (full isolation on Pi; partial on Antigravity, Devin, Claude, and OMP).",

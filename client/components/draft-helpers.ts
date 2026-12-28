@@ -1,3 +1,5 @@
+import { resolveCleanLaunchProfile } from "../../shared/clean-launch";
+import { normalizeAgentModelFields } from "../../shared/provider-models";
 import {
   formatDurationMs,
   formatIsoInTimeZone,
@@ -526,6 +528,33 @@ export function composeValidatedDraft(
     ...execResult.fields,
   };
   return { ok: true, draft: jobDraft };
+}
+
+export function resolveCleanLaunchHint(
+  options: {
+    mode: EditorFormState["mode"];
+    sessionMode: AgentSessionMode;
+    cleanLaunch: boolean;
+    jobProvider: string;
+    defaultProvider: string;
+    primaryProvider?: string | null;
+  },
+  t: AppTranslate,
+): string | null {
+  if (options.mode !== "agent" || options.sessionMode === "existing_agent" || !options.cleanLaunch) {
+    return null;
+  }
+  const effectiveProvider =
+    normalizeAgentModelFields(options.jobProvider).provider ??
+    normalizeAgentModelFields(options.defaultProvider).provider ??
+    normalizeAgentModelFields(options.primaryProvider ?? undefined).provider ??
+    "";
+  const profile = resolveCleanLaunchProfile(effectiveProvider);
+  if (profile?.level === "full") return null;
+  if (profile?.level === "partial") {
+    return t("editor.cleanLaunchHintPartial", { flags: profile.flagsSummary });
+  }
+  return effectiveProvider ? t("editor.cleanLaunchHintGeneric") : t("editor.cleanLaunchHintAuto");
 }
 
 export const didPersistentSessionReset = (

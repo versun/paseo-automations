@@ -3,7 +3,6 @@ import { useRpc } from "@getpaseo/plugin/client";
 import { Icon, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Pressable, Text, View, type TextStyle, type ViewStyle } from "react-native";
-import { resolveCleanLaunchProfile } from "../../shared/clean-launch";
 import { saveJobRpc } from "../../shared/rpc";
 import { formatScheduleHuman, isValidTimeZone } from "../../shared/schedule-time";
 import {
@@ -20,7 +19,7 @@ import {
 } from "../../shared/schema";
 import type { TriggerConnection } from "../../shared/trigger";
 import { useAppTranslation } from "../messages";
-import { AgentModelPicker } from "./AgentModelPicker";
+import { AgentModelPicker, usePaseoProviderCatalog } from "./AgentModelPicker";
 import {
   buildFormState,
   canAllowPastOnce,
@@ -30,6 +29,7 @@ import {
   isNotifyEnabled,
   parseCommaList,
   parseStrictInt,
+  resolveCleanLaunchHint,
   resolveDisplayPollMinutes,
   resolveScheduleRule,
   runDraftFlush,
@@ -818,18 +818,22 @@ export function DraftAdvancedPanel({
   const isExistingSession = values.agentSessionMode === "existing_agent";
   const isFreshSession = values.agentSessionMode === "fresh";
   const isWorktree = isFreshSession && values.agentIsolation === "worktree";
-  const effectiveCleanProvider = values.agentProvider.trim() || defaultAgent.provider.trim();
-  const cleanLaunchProfile = resolveCleanLaunchProfile(effectiveCleanProvider);
-  const cleanLaunchHint =
-    values.mode !== "agent" || isExistingSession || !values.agentCleanLaunch
-      ? null
-      : cleanLaunchProfile?.level === "full"
-        ? t("editor.cleanLaunchHintFull", { flags: cleanLaunchProfile.flagsSummary })
-        : cleanLaunchProfile
-          ? t("editor.cleanLaunchHintPartial", { flags: cleanLaunchProfile.flagsSummary })
-          : effectiveCleanProvider
-            ? t("editor.cleanLaunchHintGeneric")
-            : t("editor.cleanLaunchHintAuto");
+  const configuredCleanProvider = values.agentProvider.trim() || defaultAgent.provider.trim();
+  const providerCatalog = usePaseoProviderCatalog(
+    hostId,
+    values.mode === "agent" && !isExistingSession && values.agentCleanLaunch && !configuredCleanProvider,
+  );
+  const cleanLaunchHint = resolveCleanLaunchHint(
+    {
+      mode: values.mode,
+      sessionMode: values.agentSessionMode,
+      cleanLaunch: values.agentCleanLaunch,
+      jobProvider: values.agentProvider,
+      defaultProvider: defaultAgent.provider,
+      primaryProvider: providerCatalog.primaryTarget?.provider,
+    },
+    t,
+  );
   const notifyEnabled = isNotifyEnabled(values.notifyPolicy);
   const notifyWarning = !notifyEnabled
     ? null
