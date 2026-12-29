@@ -33,9 +33,9 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "lint": "node ./scripts/check-invariants.mjs",
-    "audit:mobile": "! rg -n \"\\b(document|window|localStorage|sessionStorage|navigator)\\.|className=|onClick=|<\\/?(div|span|p|a|button|input|textarea|select|option|form|label|ul|ol|li|h[1-6]|section|article|header|footer|main|nav|aside|table|tr|td|th|img|pre|code)\\b\" client/ index.client.tsx",
+    "audit:mobile": "node ./scripts/check-invariants.mjs --only=mobile",
     "test": "node --import ./test/register.mjs --test test/*.test.ts",
-    "check": "npm run typecheck && npm run lint && npm run audit:mobile && npm test"
+    "check": "npm run typecheck && npm run lint && npm test"
   },
   "dependencies": {
     "@getpaseo/client": "0.22.4"

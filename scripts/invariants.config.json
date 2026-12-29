@@ -1,0 +1,16 @@
+{
+  "webFiles": [],
+  "forbidHardcodedColors": true,
+  "allowedRuntimeDeps": [
+    "@getpaseo/client"
+  ],
+  "forbidSetIntervalIn": [
+    "server/scheduler.ts"
+  ],
+  "forbidDeadDocRefs": true,
+  "checkSchemaPluginId": true,
+  "requireExactPkgNameMatch": true,
+  "allowedEmptyZhKeys": [
+    "editor.sentence.atConnector"
+  ]
+}
