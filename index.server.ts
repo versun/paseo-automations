@@ -1,3 +1,4 @@
+import type { PaseoApi } from "@getpaseo/client";
 import type { PluginRpcContract } from "@getpaseo/plugin";
 import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
 import type { ZodType, input as ZodInput, output as ZodOutput } from "zod";
@@ -35,6 +36,13 @@ export default function contribute(server: PluginServerContext) {
   const storage = new AutomationStorage();
   const cleanLaunch = new CleanLaunchManager({ dataDir: storage.getDataDir() });
   const connection = new DaemonConnectionManager();
+  const serverPaseo = (server as PluginServerContext & { paseo?: PaseoApi }).paseo ?? null;
+  if (serverPaseo) {
+    connection.attach(serverPaseo);
+  }
+  const attachLegacyPaseo = serverPaseo
+    ? undefined
+    : (paseo: PaseoApi) => connection.attach(paseo);
   const notifier = new DefaultNotificationDispatcher();
   const paseoNotifier = new PaseoNotifierChannel(server.notifications);
   notifier.register(paseoNotifier);
@@ -94,14 +102,14 @@ export default function contribute(server: PluginServerContext) {
   });
 
   const removeAgentToolsHook = agentTools.install(server, {
-    onAttachPaseo: (paseo) => connection.attach(paseo),
+    onAttachPaseo: attachLegacyPaseo,
     service,
     ready,
     cleanLaunch,
   });
 
   const prepare = async (context: PluginHandlerContext) => {
-    connection.attach(context.paseo);
+    attachLegacyPaseo?.(context.paseo);
     await ready;
   };
 
@@ -148,7 +156,7 @@ export default function contribute(server: PluginServerContext) {
   handleRpc(pollJobNowRpc, ({ jobId }) => service.pollJobNow(jobId));
 
   server.handle(automationsWatchSub, (_input, { paseo, push, signal }) => {
-    connection.attach(paseo);
+    attachLegacyPaseo?.(paseo);
     if (signal.aborted) return;
     const listener = (event: AutomationWatchEvent) => {
       if (!signal.aborted) {

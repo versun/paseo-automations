@@ -9997,3 +9997,248 @@ test("worktree isolation, per-job modeId override, validation rules, and reuse_o
     await rm(tempDir, { recursive: true, force: true });
   }
 });
+
+test("contribute prefers long-lived server.paseo and never overwrites it with caller-scoped context.paseo", async () => {
+  const tempHome = await mkdtemp(join(tmpdir(), "paseo-auto-server-paseo-"));
+  const prevPaseoHome = process.env.PASEO_HOME;
+  process.env.PASEO_HOME = tempHome;
+
+  const handlers = new Map<
+    string,
+    (input: unknown, ctx: PluginHandlerContext) => Promise<unknown> | unknown
+  >();
+  let openBeforeHook:
+    | ((
+        payload: { request: Record<string, unknown> },
+        ctx: { paseo: PaseoApi },
+      ) => Promise<Record<string, unknown> | undefined>)
+    | null = null;
+
+  let serverPaseoCalls = 0;
+  let expiredContextCalls = 0;
+  const serverPaseo = {
+    config: { get: async () => ({ requestId: "srv", config: {} }) },
+    providers: {
+      snapshot: async () => {
+        serverPaseoCalls += 1;
+        return {
+          entries: [
+            {
+              provider: "pi",
+              status: "ready",
+              enabled: true,
+              models: [{ id: "m1", label: "M1", isDefault: true }],
+            },
+          ],
+        };
+      },
+    },
+    workspaces: {
+      create: async () => {
+        serverPaseoCalls += 1;
+        return {
+          id: "ws_srv_1",
+          archive: async () => ({ archived: true, warnings: [] }),
+          agents: {
+            create: async () => ({
+              id: "agent_srv_1",
+              reload: async () => null,
+              waitForFinish: async () => ({
+                status: "idle",
+                final: null,
+                error: null,
+                lastMessage: "Done via server.paseo",
+              }),
+              timeline: { refetch: async () => ({ entries: [] }) },
+            }),
+          },
+        };
+      },
+    },
+  } as unknown as PaseoApi;
+
+  const makeScopedContextPaseo = () => {
+    let active = true;
+    const assertActive = () => {
+      if (!active) {
+        expiredContextCalls += 1;
+        throw new Error(
+          "Caller-scoped context.paseo cannot be used after its handler returned; use the current handler's context.paseo or server.paseo.",
+        );
+      }
+    };
+    const paseo = {
+      config: {
+        get: async () => {
+          assertActive();
+          return { requestId: "ctx", config: {} };
+        },
+      },
+      providers: {
+        snapshot: async () => {
+          assertActive();
+          return { entries: [] };
+        },
+      },
+      workspaces: {
+        create: async () => {
+          assertActive();
+          throw new Error("Should not create workspace on caller-scoped context.paseo");
+        },
+      },
+    } as unknown as PaseoApi;
+    return {
+      paseo,
+      expire: () => {
+        active = false;
+      },
+    };
+  };
+
+  const mockServer = {
+    paseo: serverPaseo,
+    handle: (
+      def: { name: string },
+      handler: (input: unknown, ctx: PluginHandlerContext) => Promise<unknown>,
+    ) => {
+      handlers.set(def.name, handler);
+    },
+    addHook: (name: string, handler: typeof openBeforeHook) => {
+      if (name === "agent.open.before") openBeforeHook = handler;
+      return () => {
+        if (name === "agent.open.before") openBeforeHook = null;
+      };
+    },
+  } as unknown as PluginServerContext;
+
+  const callRpcWithScopedPaseo = async <TInput, TOutput>(
+    rpcDef: {
+      name: string;
+      input: { parse: (v: unknown) => TInput };
+      output: { parse: (v: unknown) => TOutput };
+    },
+    rawInput: unknown,
+  ): Promise<TOutput> => {
+    const handler = handlers.get(rpcDef.name);
+    assert.ok(handler, `RPC handler ${rpcDef.name} should be registered`);
+    const scoped = makeScopedContextPaseo();
+    try {
+      const result = await handler(rpcDef.input.parse(rawInput), {
+        paseo: scoped.paseo,
+      } as PluginHandlerContext);
+      return rpcDef.output.parse(result);
+    } finally {
+      scoped.expire();
+    }
+  };
+
+  const cleanup = contribute(mockServer);
+  const watchController = new AbortController();
+  try {
+    // 1. Open and close a watch subscription with a scoped context.paseo
+    const watchScoped = makeScopedContextPaseo();
+    const watchHandler = handlers.get(automationsWatchSub.name) as (
+      input: unknown,
+      ctx: { paseo: PaseoApi; push: (ev: unknown) => Promise<void>; signal: AbortSignal },
+    ) => void;
+    watchHandler(automationsWatchSub.input.parse({}), {
+      paseo: watchScoped.paseo,
+      push: async () => {},
+      signal: watchController.signal,
+    });
+    watchController.abort();
+    watchScoped.expire();
+
+    // 2. Call RPCs with expiring caller-scoped context.paseo
+    const snap = await callRpcWithScopedPaseo(getSnapshotRpc, {});
+    assert.equal(snap.daemonConnected, true);
+
+    // 3. Fire agent.open.before and an injected management tool with expiring caller-scoped context.paseo
+    const hook = openBeforeHook as
+      | ((
+          payload: { request: Record<string, unknown> },
+          ctx: { paseo: PaseoApi },
+        ) => Promise<Record<string, unknown> | undefined>)
+      | null;
+    assert.ok(hook, "agent.open.before should be registered");
+    const hookScoped = makeScopedContextPaseo();
+    const hookRes = (await hook(
+      {
+        request: {
+          agentId: "agent_interactive",
+          workspaceId: null,
+          provider: "pi",
+          cwd: tempHome,
+          reason: "create",
+          purpose: "interactive",
+          title: "Chat",
+          background: false,
+          labels: {},
+          metadata: {},
+          tools: [],
+          env: {},
+          mcpServers: {},
+          capabilities: { tools: true, disabledTools: [], appendSystemPrompt: true, mcpServers: true },
+        },
+      },
+      { paseo: hookScoped.paseo },
+    )) as {
+      tools?: Array<{ name: string; execute: (input: unknown, ctx: unknown) => Promise<unknown> }>;
+    } | undefined;
+    hookScoped.expire();
+
+    const statusTool = hookRes?.tools?.find((t) => t.name === "automations_status");
+    assert.ok(statusTool, "automations_status tool should be injected");
+    const toolScoped = makeScopedContextPaseo();
+    await statusTool.execute({}, { paseo: toolScoped.paseo, agent: { cwd: tempHome } });
+    toolScoped.expire();
+
+    // 4. Create and run an Agent job via RPC (whose context.paseo expires immediately upon return)
+    const saved = await callRpcWithScopedPaseo(saveJobRpc, {
+      draft: {
+        name: "Server Paseo Agent Job",
+        enabled: true,
+        mode: "agent",
+        schedule: { kind: "interval", minutes: 60 },
+        agent: {
+          prompt: "Run unattended",
+          cwd: tempHome,
+          provider: "pi",
+          model: "m1",
+          silentWhenIdle: false,
+          cleanLaunch: false,
+          timeoutMs: 10_000,
+        },
+        notifyPolicy: "history_only",
+      },
+    });
+    const launched = await callRpcWithScopedPaseo(runJobNowRpc, { jobId: saved.job.id });
+
+    // Wait for background run to finish via listRunsRpc
+    const deadline = Date.now() + 10_000;
+    let finalRun = launched.run;
+    while (finalRun.status === "running" && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 25));
+      const listed = await callRpcWithScopedPaseo(listRunsRpc, { jobId: saved.job.id, limit: 5 });
+      const found = listed.runs.find((r) => r.id === launched.run.id);
+      if (found) finalRun = found;
+    }
+
+    assert.equal(
+      finalRun.status,
+      "success",
+      `Background Agent run must use server.paseo instead of expired context.paseo (got: ${finalRun.error ?? finalRun.status})`,
+    );
+    assert.ok(serverPaseoCalls > 0, "server.paseo should be used for background Agent run");
+    assert.equal(expiredContextCalls, 0, "expired caller-scoped context.paseo must never be called");
+  } finally {
+    watchController.abort();
+    await cleanup?.();
+    if (prevPaseoHome === undefined) {
+      delete process.env.PASEO_HOME;
+    } else {
+      process.env.PASEO_HOME = prevPaseoHome;
+    }
+    await rm(tempHome, { recursive: true, force: true });
+  }
+});

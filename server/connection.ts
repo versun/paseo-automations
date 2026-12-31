@@ -58,10 +58,11 @@ async function defaultConnectFallback(): Promise<{
 
 /**
  * Maintains a PaseoApi handle for unattended scheduled Agent jobs.
- * Uses the plugin's IPC PaseoApi once any hook, RPC, or subscription arrives;
- * before that, opens a lightweight local SDK connection via `paseo daemon status --json`.
+ * On Paseo 0.23+, prefers the long-lived `server.paseo` service account; on older
+ * daemons without `server.paseo`, falls back to attaching the legacy plugin IPC
+ * handle or opening a lightweight local SDK connection via `paseo daemon status --json`.
  * Any in-flight runs that leased the fallback connection hold a refcount so attaching
- * the IPC PaseoApi defers closing the fallback client until those runs complete.
+ * the plugin PaseoApi defers closing the fallback client until those runs complete.
  */
 export class DaemonConnectionManager {
   private readonly fallbackConnector: FallbackConnector;
